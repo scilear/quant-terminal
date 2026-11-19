@@ -61,6 +61,30 @@ export function resample(bars, tf) {
   return out;
 }
 
+// Merge a poll's bars into a growing history in place: a bar with the newest timestamp replaces
+// the last one, anything newer is appended, older/duplicate bars are ignored. Returns how many
+// bars were appended so callers can keep parallel arrays (e.g. chart times) index-aligned.
+export function mergeBars(bars, newBars) {
+  let appended = 0;
+  let changed = false;
+  for (const b of newBars || []) {
+    const last = bars.at(-1);
+    if (!last) {
+      bars.push(b);
+      appended++;
+      changed = true;
+    } else if (b.time === last.time) {
+      bars[bars.length - 1] = b;
+      changed = true;
+    } else if (b.time > last.time) {
+      bars.push(b);
+      appended++;
+      changed = true;
+    }
+  }
+  return { changed, appended };
+}
+
 // Pick the largest native timeframe that divides the requested one.
 export function nativeBase(tf, natives) {
   const want = parseTf(tf);

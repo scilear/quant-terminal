@@ -1,0 +1,105 @@
+// Intraday history that deepens on disk: the second download of a symbol must come back
+// with the first download's bars still attached, and an outage must fall back to what's
+// already stored rather than blanking the chart.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+// Both knobs are read when the module loads, so they must be set before the import below.
+process.env.QT_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "qt-intraday-"));
+process.env.QT_INTRADAY_KEEP_DAYS = "10";
+process.env.QT_INTRADAY_MAX_BARS = "1000";
+
+const S = await import("../lib/intraday-store.js");
+
+const minute = (t, px = 100) => ({
+  time: t,
+  open: px,
+  high: px,
+  low: px,
+  close: px,
+  volume: 1,
+});
+const T0 = Math.floor(Date.now() / 1000 / 60) * 60;
+
+test("merge keeps one bar per time, sorts, and lets the newer bar win", () => {
+  const merged = S.mergeIntraday(
+    [minute(T0, 100), minute(T0 + 60, 101)],
+    // A re-download of the same minute after it closed out differently, plus a new minute.
+    [minute(T0 + 60, 105), minute(T0 + 120, 106)],
+  );
+  assert.deepEqual(
+    merged.map((b) => b.time),
+    [T0, T0 + 60, T0 + 120],
+  );
+  assert.equal(merged[1].close, 105);
+});
+
+test("a later download returns the earlier one's bars (history deepens)", async () => {
+  const first = await S.intradaySeries("US:AAPL", "1m", async () => [
+    minute(T0 - 600),
+    minute(T0 - 540),
+  ]);
+  assert.equal(first.length, 2);
+
+  // Today's feed only hands out the newest two minutes; the older ones must survive.
+  const second = await S.intradaySeries("US:AAPL", "1m", async () => [
+    minute(T0 - 540, 99),
+    minute(T0),
+  ]);
+  assert.deepEqual(
+    second.map((b) => b.time),
+    [T0 - 600, T0 - 540, T0],
+  );
+  assert.equal(second[1].close, 99);
+
+  const onDisk = JSON.parse(
+    fs.readFileSync(
+      path.join(process.env.QT_DATA_DIR, "intraday", "US_AAPL_1m.json"),
+      "utf8",
+    ),
+  );
+  assert.deepEqual(
+    onDisk.map((b) => b.time),
+    second.map((b) => b.time),
+  );
+});
+
+test("a failing feed falls back to stored history instead of throwing", async () => {
+  await S.intradaySeries("US:MSFT", "5m", async () => [minute(T0 - 300)]);
+  const out = await S.intradaySeries("US:MSFT", "5m", async () => {
+    throw new Error("Yahoo is rate limiting this connection");
+  });
+  assert.equal(out.length, 1);
+  assert.equal(out[0].time, T0 - 300);
+});
+
+test("a feed with no bars does not erase what is stored", async () => {
+  await S.intradaySeries("BINANCE:BTCUSDT", "1m", async () => [minute(T0 - 120)]);
+  const out = await S.intradaySeries("BINANCE:BTCUSDT", "1m", async () => []);
+  assert.equal(out.length, 1);
+});
+
+test("bars older than the retention window are pruned, newest kept", async () => {
+  const old = T0 - 11 * 86400; // eleven days back, window is ten
+  const out = await S.intradaySeries("FX:EURUSD", "1m", async () => [
+    minute(old),
+    minute(T0 - 60),
+    minute(T0),
+  ]);
+  assert.deepEqual(
+    out.map((b) => b.time),
+    [T0 - 60, T0],
+  );
+});
+
+test("no stored history and a failing feed still throws", async () => {
+  await assert.rejects(
+    S.intradaySeries("US:NVDA", "1m", async () => {
+      throw new Error("blocked");
+    }),
+    /blocked/,
+  );
+});

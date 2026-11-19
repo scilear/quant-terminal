@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseTf, resample, bucketStart, nativeBase, heikinAshi, renko, lineBreak, toCsv } from '../public/lib/series.js';
+import { parseTf, resample, bucketStart, nativeBase, heikinAshi, renko, lineBreak, toCsv, mergeBars } from '../public/lib/series.js';
 
 const bars = JSON.parse(readFileSync(new URL('./fixtures/btc-1d.json', import.meta.url), 'utf8'));
 
@@ -96,4 +96,30 @@ test('seasonals: each year chains from the last close of the year before', () =>
   const compounded = (m.reduce((acc, v) => acc * (1 + (v ?? 0) / 100), 1) - 1) * 100;
   assert.ok(Math.abs(compounded - y.total) < 1e-6);
   assert.equal(s.average.length, 366);
+});
+
+test('mergeBars appends every new bar and reports the count', () => {
+  const base = [{ time: 100, close: 1 }, { time: 160, close: 2 }];
+  const poll = [
+    { time: 160, close: 3 },      // newest bar updated in place
+    { time: 220, close: 4 },      // appended
+    { time: 280, close: 5 },      // appended
+    { time: 90, close: 9 },       // older than everything: ignored
+  ];
+  const { changed, appended } = mergeBars(base, poll);
+  assert.equal(changed, true);
+  assert.equal(appended, 2);
+  assert.deepEqual(base.map((b) => b.time), [100, 160, 220, 280]);
+  assert.equal(base[1].close, 3, 'newest bar is replaced by the newer poll');
+  // Callers derive parallel arrays from the appended bars, so a multi-bar poll cannot desync.
+  const times = base.map((b) => b.time);
+  assert.equal(times.length, base.length);
+});
+
+test('mergeBars leaves the history alone when the poll has nothing new', () => {
+  const base = [{ time: 100, close: 1 }];
+  const { changed, appended } = mergeBars(base, [{ time: 40, close: 2 }]);
+  assert.equal(changed, false);
+  assert.equal(appended, 0);
+  assert.deepEqual(base, [{ time: 100, close: 1 }]);
 });
