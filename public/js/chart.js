@@ -1,5 +1,5 @@
 // One chart: candles + volume + any number of indicators, drawings, compare symbols, replay and live data.
-import { api, fmtPrice, fmtPct, esc, ticker, exchange } from "./api.js";
+import { api, fmtPrice, fmtPct, fmtNum, esc, ticker, exchange } from "./api.js";
 import { BY_ID, compute, periodKey } from "../lib/indicators.js";
 import {
   parseTf,
@@ -144,6 +144,10 @@ export class ChartPane {
     this.compareSeries = new Map();
     this.extraMarkers = [];
     this.replay = null;
+    this.quote = null;
+    this.quoteTimer = null;
+    this._legendIndex = null;
+    this._viewReset = null;
     this.indPane = {};
     this.subLegends = new Map();
     this.zonePrims = [];
@@ -165,6 +169,8 @@ export class ChartPane {
     this._lastInputAt = 0;
     const touched = () => {
       this._lastInputAt = Date.now();
+      // A real pan or zoom wins over a pending post-switch reset.
+      this._viewReset = null;
     };
     for (const ev of ["pointerdown", "wheel", "touchstart"])
       this.chartEl.addEventListener(ev, touched, { passive: true });
@@ -435,6 +441,7 @@ export class ChartPane {
   async load({ keepView = false } = {}) {
     const token = (this.loadToken = {});
     this.stopLive();
+    this.quote = null;
     this.showMsg(`Loading ${ticker(this.cfg.symbol)}…`);
     try {
       const limit = this.app.settings.bars || 3000;
@@ -590,12 +597,24 @@ export class ChartPane {
     // Anchor the viewport before drawing anything that can fail. setData may park the chart at
     // the far left, and a throwing indicator or compare series used to leave it there — which
     // read as the chart "going back in time" after a timeframe switch.
-    if (resetView && this.shown.length)
-      this.chart.timeScale().setVisibleLogicalRange({
+    if (resetView && this.shown.length) {
+      const r = {
         from: Math.max(0, this.shown.length - 160),
         to: this.shown.length + 8,
-      });
-    else if (this.shown.length && (this.replay || atEnd)) {
+      };
+      // Remember it: an MTF indicator finishing its fetch calls render(false) moments later, and
+      // that used to re-anchor using the *previous* timeframe's width — a zoomed-out weekly view
+      // became a 1h window starting months back. The next non-reset render keeps this window.
+      this._viewReset = r;
+      this.chart.timeScale().setVisibleLogicalRange(r);
+    } else if (this._viewReset && this.shown.length) {
+      const n = this.shown.length;
+      const width = Math.max(20, this._viewReset.to - this._viewReset.from);
+      this.chart
+        .timeScale()
+        .setVisibleLogicalRange({ from: Math.max(0, n - width + 8), to: n + 8 });
+      this._viewReset = null;
+    } else if (this.shown.length && (this.replay || atEnd)) {
       const w = prevRange ? Math.max(20, prevRange.to - prevRange.from) : 160;
       const n = this.shown.length;
       this.chart
@@ -986,14 +1005,17 @@ export class ChartPane {
   indicatorParamsLabel(ind) {
     const def = BY_ID[ind.id];
     if (!def) return "";
-    const nums = (def.inputs || [])
+    const all = (def.inputs || [])
       .filter((x) => x.type !== "source")
       .map((x) => {
         const v = ind.params?.[x.key] ?? x.default;
         if (x.type !== "time") return v;
         return v ? new Date(v * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "pick a bar";
-      })
-      .join(" ");
+      });
+    // A big multi-input indicator (the DIY builder has over a hundred) would otherwise put its
+    // entire settings list in the legend and push the row's buttons off-screen.
+    const nums =
+      all.slice(0, 8).join(" ") + (all.length > 8 ? " …" : "");
     const src = String(ind.params?.source || "");
     let on = "";
     if (src.startsWith("ind:")) {
@@ -1030,21 +1052,50 @@ export class ChartPane {
       ? `<span class="down">${esc(res.error)}</span>`
       : res.pending
         ? '<span class="muted">loading…</span>'
-        : def.outputs
-          .filter((o) => ind.styles?.[o.key]?.statusLine !== false)
-          .map((o) => {
-            const v = res[o.key]?.[i];
-            return Number.isFinite(v)
-              ? `<span style="color:${ind.colors?.[o.key] || o.color}">${fmtPrice(v)}</span>`
-              : "";
-          })
-          .join(" ");
+        : (() => {
+            const parts = def.outputs
+              .filter((o) => ind.styles?.[o.key]?.statusLine !== false)
+              .map((o) => {
+                const v = res[o.key]?.[i];
+                return Number.isFinite(v)
+                  ? `<span style="color:${ind.colors?.[o.key] || o.color}">${fmtPrice(v)}</span>`
+                  : "";
+              })
+              .filter(Boolean);
+            // Show the first few values, not all of them: the DIY builder alone has 28 plots.
+            return (
+              parts.slice(0, 8).join(" ") +
+              (parts.length > 8 ? ' <span class="muted">…</span>' : "")
+            );
+          })();
     const short =
       /\(([^)]+)\)$/.exec(def.name)?.[1].split(" / ")[0] || def.name;
     return `<div class="row ind" data-uid="${ind.uid}" style="${ind.hidden ? "opacity:.45" : ""}"><span class="name">${esc(short)} ${esc(params)}</span><span class="vals">${vals}</span><span class="acts"><button data-act="settings" title="Settings">${ICON.gear}</button><button data-act="hide" title="Show/hide">${ICON.eye}</button><button data-act="remove" title="Remove">${ICON.x}</button></span></div>`;
   }
 
+  // Pre-market / after-hours last sale, change and volume, like the badge on a TradingView
+  // daily chart. Hidden during the regular session, where the OHLC row already tells the story.
+  quoteBadge() {
+    const q = this.quote;
+    if (!q || !Number.isFinite(q.price)) return "";
+    const status = String(q.status || "");
+    const pre = /pre/i.test(status);
+    const post = /after|post/i.test(status);
+    if (!pre && !post) return "";
+    const label = pre ? "Pre-market" : "After-hours";
+    const cls = (q.changePct ?? 0) >= 0 ? "up" : "down";
+    const move = Number.isFinite(q.change)
+      ? `${q.change >= 0 ? "+" : ""}${fmtPrice(q.change)} `
+      : "";
+    const vol =
+      Number.isFinite(q.volume) && q.volume > 0
+        ? `<span>Vol ${fmtNum(q.volume)}</span>`
+        : "";
+    return `<span class="quote-badge ${cls}"><span class="status">${label}</span><span>${fmtPrice(q.price)}</span><span>${move}(${fmtPct(q.changePct)})</span>${vol}</span>`;
+  }
+
   updateLegend(index = null) {
+    this._legendIndex = index;
     const n = this.shown.length;
     const i = index ?? n - 1;
     const b = this.shown[i],
@@ -1053,6 +1104,7 @@ export class ChartPane {
     const cls = chg == null ? "" : chg >= 0 ? "up" : "down";
     const name = `${ticker(this.cfg.symbol)} · ${this.cfg.tf} · ${this.provider || exchange(this.cfg.symbol)}${this.cfg.adjust === false ? " · unadjusted" : ""}`;
     let html = `<div class="row"><span class="title" data-act="symbol">${esc(name)}</span>`;
+    html += this.quoteBadge();
     if (b)
       html += `<span class="ohlc ${cls}"><span><b>O</b>${fmtPrice(b.open)}</span><span><b>H</b>${fmtPrice(b.high)}</span><span><b>L</b>${fmtPrice(b.low)}</span><span><b>C</b>${fmtPrice(b.close)}</span><span>${fmtPct(chg)}</span></span>`;
     html += "</div>";
@@ -1522,6 +1574,7 @@ export class ChartPane {
   startLive() {
     this.stopLive();
     if (this.replay || !this.bars.length) return;
+    this.pollQuote();
     const ex = exchange(this.cfg.symbol);
     const wsTf = BINANCE_WS_TF[this.cfg.tf];
     if (ex === "BINANCE" && this.provider === "Binance" && wsTf)
@@ -1589,9 +1642,30 @@ export class ChartPane {
     this.liveTimer = setTimeout(tick, kind);
   }
 
+  // Poll the latest quote so the legend can show a pre-market / after-hours price even when the
+  // chart itself is a daily bar. US equities only; crypto trades around the clock.
+  async pollQuote() {
+    clearTimeout(this.quoteTimer);
+    this.quoteTimer = null;
+    if (this.replay || exchange(this.cfg.symbol) !== "US") {
+      this.quote = null;
+      return;
+    }
+    try {
+      const q = (await api.quotes([this.cfg.symbol]))[this.cfg.symbol];
+      this.quote = q && !q.error ? q : null;
+      this.updateLegend(this._legendIndex);
+    } catch {
+      /* keep the last quote on screen and try again */
+    }
+    this.quoteTimer = setTimeout(() => this.pollQuote(), 10000);
+  }
+
   stopLive() {
     clearTimeout(this.liveTimer);
     this.liveTimer = null;
+    clearTimeout(this.quoteTimer);
+    this.quoteTimer = null;
     if (this.ws) {
       const ws = this.ws;
       this.ws = null;

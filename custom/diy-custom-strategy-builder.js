@@ -202,7 +202,7 @@ const outLine = (key, label, color, extra = {}) => ({
 });
 
 export default {
-  name: "DIY Custom Strategy Builder",
+  name: "DIYIndicator",
   shortname: "DIY Builder [ZP]",
   overlay: true,
   inputs,

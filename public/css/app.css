@@ -389,20 +389,50 @@ select.tb option {
   color: var(--muted);
   margin-right: 2px;
 }
+/* Pre-market / after-hours quote: label plus the last extended-session sale, change and volume. */
+.legend .quote-badge {
+  display: inline-flex;
+  gap: 6px;
+  align-items: baseline;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 11.5px;
+}
+.legend .quote-badge .status {
+  color: #f7a600;
+  font-weight: 600;
+}
 .legend .ind {
   pointer-events: auto;
   border-radius: 3px;
   padding: 0 4px 0 2px;
+  min-width: 0;
 }
 .legend .ind:hover {
   background: var(--panel);
 }
 .legend .ind .name {
   color: var(--muted);
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* A long value list (the DIY builder has dozens of plots) must not push the settings, hide and
+   remove buttons off-screen: the values truncate and the actions keep their space. */
+.legend .ind .vals {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .legend .ind .acts {
   display: none;
   gap: 2px;
+  flex: 0 0 auto;
 }
 .legend .ind:hover .acts {
   display: inline-flex;
