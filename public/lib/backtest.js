@@ -515,4 +515,16 @@ export const EXAMPLE_STRATEGIES = {
     entryShort: [{ left: "sig.shortEntry", op: ">", right: 0 }],
     exitShort: [{ left: "sig.longEntry", op: ">", right: 0 }],
   },
+  "DIY builder (Range Filter + RQK)": {
+    indicators: {
+      diy: {
+        id: "custom:diy-custom-strategy-builder",
+        params: { lead: "Range Filter", cRqk: "On" },
+      },
+    },
+    entryLong: [{ left: "diy.longEntry", op: ">", right: 0 }],
+    exitLong: [{ left: "diy.shortEntry", op: ">", right: 0 }],
+    entryShort: [{ left: "diy.shortEntry", op: ">", right: 0 }],
+    exitShort: [{ left: "diy.longEntry", op: ">", right: 0 }],
+  },
 };

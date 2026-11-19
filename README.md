@@ -31,11 +31,12 @@ There's no `npm install` step. Next time, double-click `start.command` (Mac), `s
 | 15 chart types | Candles, hollow candles, bars, Heikin Ashi, line, line with markers, step, area, baseline, columns, Renko, line break, range bars, Kagi, point & figure |
 | Spreads and ratios | Type `BTCUSDT/ETHUSDT`, `AAPL - MSFT` or `SPY*2` to chart one symbol against another |
 | Any timeframe | 1m to 1M plus custom ones like 7m, 2h, 3D, 2W. 1-second bars on Binance crypto |
-| Up to 16 charts at once | 1, 2, 3, 4, 6, 8 or 16 charts, with symbol and timeframe linking and crosshair sync |
+| Up to 16 charts at once | 1, 2, 3, 4, 6, 8 or 16 charts, with a link group for **Symbol**, **Timeframe**, **Range** and **Cursor**. Range linking keeps charts on the same timeframe panned and zoomed together; it only follows your own wheel and drag, never a render or a live tick |
 | 87 built-in indicators, no cap per chart | Moving averages, RSI, MACD, Bollinger, Ichimoku, Supertrend, VWAP and anchored VWAP, session and visible-range volume profiles, ADX, pivots, volume tools, candlestick patterns and more. A TradingView-style settings dialog with Inputs, Style and Visibility tabs: per-plot colour, line style and width, and filled zones between any two indicator lines with one colour or two that switch depending on which line is above. Changes preview live on the chart and revert if you close the dialog, and “Save as default” makes your settings the starting point for every new copy of that indicator |
 | Indicators on indicators, any timeframe | Build one indicator on another's output (an SMA of RSI), or show a higher timeframe's value (daily RSI on a 1h chart) without look-ahead |
 | Price scale menu | Right-click the axis for Auto (refits the data), invert scale, regular, percent, indexed to 100 or logarithmic, and move the axis to the left or right. Which side it sits on, and how it is scaled, is remembered per chart. Separators you drag between stacked panes keep their heights when you re-apply indicator settings |
 | Volume profile | Visible-range profile with point of control and value area |
+| Extended hours | One-click **ETH** button (or Settings) to include pre-market from 04:00 and post-market to 20:00 New York on US charts, with live updates during those sessions |
 | Your own indicators | Write one in the Indicator editor tab, or ask your AI agent to add a file to `custom/` |
 | 13 drawing tools | Trend line, ray, extended line, horizontal line and ray, vertical line, parallel channel, rectangle, fib retracement, measure, long and short position, text |
 | Alerts | Up to 5 price or indicator conditions (all or any), or price crossing a drawn trend line, ray or horizontal line. Checked every 15 seconds on your machine. Desktop pop-up, sound, and an optional Discord, Slack or Telegram webhook |
@@ -56,10 +57,22 @@ All free and public, with automatic fallbacks:
 | Market | Sources | Limits |
 |---|---|---|
 | Crypto | Binance, then Binance's market-data mirror, Binance.US, Coinbase, Kraken | Live. If Binance is blocked where you are, Coinbase and Kraken take over |
-| US stocks, ETFs, NDX | Yahoo when reachable, Nasdaq's public API | About 10 years of daily history. Intraday history is today's session only unless Yahoo is reachable |
+| US stocks, ETFs, NDX | Yahoo when reachable, Nasdaq's public API | About 10 years of daily history. Intraday bars are saved as you use the app, so history deepens over time |
 | Forex | Yahoo, then Kraken | Kraken gives the last 720 bars per timeframe |
 | Indices, futures, non-US stocks | Yahoo (type `YAHOO:^FTSE`, `YAHOO:GC=F`, `YAHOO:VOD.L`) | Only when Yahoo isn't rate limiting your connection |
 | Economic calendar | Forex Factory's weekly feed | This week only |
+
+### Extended hours
+
+US charts are regular-session by default (09:30-16:00 New York). Turn on **Settings → Extended hours → Include pre/post market** to chart pre-market from 04:00 and post-market to 20:00, with the same live updates as the regular session. Yahoo and TWS supply the pre/post bars; Nasdaq's free feed is regular hours only, and the chart says so when it has to fall back there.
+
+Both session views share one stored file per symbol and timeframe: pre/post bars fetched while the toggle is on stay on disk and are simply filtered out when it is off, so switching back and forth costs nothing.
+
+### Saved intraday history
+
+Free feeds only hand out a shallow intraday window — Yahoo caps 5-minute bars at 60 days, Nasdaq serves today only, Kraken stops at 720 bars. Every intraday download is merged into `data/intraday/<SYMBOL>_<timeframe>.json`, so the chart shows everything the terminal has ever seen for that symbol, not just what one request returns. Overlapping downloads are de-duplicated (the newest copy of a bar wins), and when a feed is down the stored bars keep the chart populated.
+
+Retention defaults to 90 days (or 20,000 bars, whichever comes first) per symbol and timeframe. Change it with `QT_INTRADAY_KEEP_DAYS` and `QT_INTRADAY_MAX_BARS`, or delete a file to start that series over.
 
 `npm run doctor` tells you which sources work from your connection.
 
@@ -81,6 +94,14 @@ export default {
 ```
 
 `ta` has `sma, ema, rma, wma, hma, rsi, atr, stdev, highest, lowest, crossover, crossunder, source` and `compute(id, bars, params)` for any built-in indicator. Return `markers` to put arrows or labels on the chart.
+
+### Bundled example: DIY Custom Strategy Builder
+
+`custom/diy-custom-strategy-builder.js` is a single-file port of the Pine "DIY Custom Strategy Builder [ZP]". One leading indicator sets the signal (38 choices: Range Filter, RQK, Supertrend, Half Trend, Ichimoku/SuperIchi, MACD, DMI, Stochastic, TSI, TDFI, QQE, Hull and the rest), any number of confirmation filters must agree, and a signal stays valid for a configurable number of candles. Alternate mode takes longs and shorts in turn.
+
+It draws its own overlays in the same bundle: five configurable MAs, range filter line, Supertrend, Half Trend, Ichimoku cloud, Bollinger bands, VWAP bands, Parabolic SAR, Williams fractals and daily pivots, with the cloud and band fills on by default. Long/short arrows feed the Strategy Tester through hidden `longEntry` / `shortEntry` series, and the "DIY builder (Range Filter + RQK)" preset is in the tester's Examples list.
+
+Box-based drawings from the original (supply/demand POI, fair value gaps, liquidity zones, session shading, Fibonacci retracements and the dashboard table) are not included: a custom indicator can only return chart series and markers, not arbitrary boxes or labels.
 
 ## Strategy format
 

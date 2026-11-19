@@ -560,6 +560,15 @@ select.tb option {
 .zone-row .field:has([data-zop]) {
   grid-column: 1 / -1;
 }
+/* The second colour only paints while the two-tone fill is on; dim it when it is off so the
+   swatch never looks active while the chart ignores it. */
+.zone-row .field.zone-off {
+  opacity: 0.55;
+}
+.zone-row .field.zone-off:hover,
+.zone-row .field.zone-off:focus-within {
+  opacity: 1;
+}
 .zone-row .axis-label {
   align-self: center;
 }

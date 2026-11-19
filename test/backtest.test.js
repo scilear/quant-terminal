@@ -2,6 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { backtest, EXAMPLE_STRATEGIES, tradesCsv, magnifierTf } from '../public/lib/backtest.js';
+import { registerIndicator } from '../public/lib/indicators.js';
+import diyBuilder from '../custom/diy-custom-strategy-builder.js';
+
+// Custom indicators live in /custom and are loaded by the browser; the tester still has to be
+// able to resolve a preset that points at one.
+registerIndicator({ ...diyBuilder, id: 'custom:diy-custom-strategy-builder' });
 
 const bars = JSON.parse(readFileSync(new URL('./fixtures/btc-1d.json', import.meta.url), 'utf8'));
 

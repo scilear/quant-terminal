@@ -40,7 +40,11 @@ export class ZoneFill {
     this.dataB = opts.dataB;
     this.fill = withAlpha(opts.color, opts.opacity);
     // Optional second colour: used when line B is above line A, like TradingView's two-tone fill.
-    this.fill2 = opts.color2 ? withAlpha(opts.color2, opts.opacity) : null;
+    // `split === false` means one colour only; zones saved before that flag existed have none.
+    this.fill2 =
+      opts.split === false || !opts.color2
+        ? null
+        : withAlpha(opts.color2, opts.opacity);
     this._view = {
       zOrder: () => "bottom",
       renderer: () => ({

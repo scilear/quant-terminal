@@ -105,6 +105,52 @@ test("ZoneFill switches colour where the two lines cross", () => {
   ]);
 });
 
+test("ZoneFill keeps one colour when the two-tone fill is switched off", () => {
+  const pane = {
+    times: [1, 2, 3],
+    chart: {
+      timeScale: () => ({
+        getVisibleLogicalRange: () => ({ from: 0, to: 2 }),
+        logicalToCoordinate: (i) => i * 10,
+      }),
+    },
+  };
+  const run = (split) => {
+    const seen = [];
+    const zone = new ZoneFill(pane, {
+      seriesA: { priceToCoordinate: (v) => 100 - v },
+      seriesB: { priceToCoordinate: (v) => 120 - v },
+      dataA: [1, 3, 1],
+      dataB: [2, 1, 2],
+      color: "#089981",
+      color2: "#f23645",
+      split,
+      opacity: 0.5,
+    });
+    zone.draw({
+      fillStyle: "",
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      closePath() {},
+      fill() {
+        seen.push(this.fillStyle);
+      },
+    });
+    return seen;
+  };
+  // Off: the stored second colour must not leak into the fill.
+  assert.deepEqual(run(false), ["rgba(8,153,129,0.5)"]);
+  // On: the fill changes wherever the lines cross.
+  assert.deepEqual(run(true), [
+    "rgba(242,54,69,0.5)",
+    "rgba(8,153,129,0.5)",
+    "rgba(242,54,69,0.5)",
+  ]);
+  // Zones saved before "Two colours" existed have no flag and keep their second colour.
+  assert.deepEqual(run(undefined), run(true));
+});
+
 test("ZoneFill skips a lone value that has no neighbour to fill against", () => {
   const pane = {
     times: [1, 2, 3],

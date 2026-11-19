@@ -10,6 +10,7 @@ import {
   rangeBars,
   kagi,
   pointFigure,
+  mergeBars,
 } from "../lib/series.js";
 import { DrawingLayer, TOOL_BY_ID } from "./drawings.js";
 import { VolumeProfile, SessionVolumeProfile } from "./volume-profile.js";
@@ -158,6 +159,27 @@ export class ChartPane {
     for (const ev of ["pointerdown", "pointermove", "pointerup"])
       this.chartEl.addEventListener(ev, () => this.scheduleLegendLayout(), { passive: true });
     el.addEventListener("mousedown", () => app.setActive(this), true);
+    // Linked charts. A range change is only worth propagating when the user just panned or zoomed
+    // this chart: re-renders, live ticks and our own writes also move the time scale, and echoing
+    // those between charts used to bounce the two views back and forth.
+    this._lastInputAt = 0;
+    const touched = () => {
+      this._lastInputAt = Date.now();
+    };
+    for (const ev of ["pointerdown", "wheel", "touchstart"])
+      this.chartEl.addEventListener(ev, touched, { passive: true });
+    this._lastRange = null;
+    this._syncingRange = false;
+    this.chart.timeScale().subscribeVisibleLogicalRangeChange?.(() => {
+      const range = this.chart.timeScale().getVisibleLogicalRange();
+      if (!range) return;
+      const prev = this._lastRange;
+      this._lastRange = range;
+      if (this._syncingRange) return; // our own write: the other chart already has it
+      if (Date.now() - this._lastInputAt > 500) return; // a layout pass or a tick, not the user
+      if (!prev || (prev.from === range.from && prev.to === range.to)) return;
+      this.app?.syncTimeRange?.(this, range);
+    });
   }
 
   // Replace this chart's whole configuration (used when a saved layout is loaded) and reload it.
@@ -422,6 +444,7 @@ export class ChartPane {
         limit,
         null,
         this.cfg.adjust !== false,
+        !!this.app.settings.extendedHours,
       );
       if (token !== this.loadToken) return;
       this.cfg.symbol = r.symbol;
@@ -462,6 +485,7 @@ export class ChartPane {
               this.app.settings.bars || 3000,
               null,
               this.cfg.adjust !== false,
+              !!this.app.settings.extendedHours,
             )
           ).candles;
         } catch {
@@ -563,23 +587,26 @@ export class ChartPane {
         secondsVisible: parseTf(this.cfg.tf).seconds < 60,
       },
     });
-    this.renderCompare();
-    this.renderIndicators();
-    this.applyBarColors();
-    this.drawings.update();
-    this.applyPriceScale();
+    // Anchor the viewport before drawing anything that can fail. setData may park the chart at
+    // the far left, and a throwing indicator or compare series used to leave it there — which
+    // read as the chart "going back in time" after a timeframe switch.
     if (resetView && this.shown.length)
       this.chart.timeScale().setVisibleLogicalRange({
         from: Math.max(0, this.shown.length - 160),
         to: this.shown.length + 8,
       });
-    if (!resetView && this.shown.length && (this.replay || atEnd)) {
+    else if (this.shown.length && (this.replay || atEnd)) {
       const w = prevRange ? Math.max(20, prevRange.to - prevRange.from) : 160;
       const n = this.shown.length;
       this.chart
         .timeScale()
         .setVisibleLogicalRange({ from: n - w + 8, to: n + 8 });
     }
+    this.renderCompare();
+    this.renderIndicators();
+    this.applyBarColors();
+    this.drawings.update();
+    this.applyPriceScale();
     this.updateLegend();
   }
 
@@ -644,6 +671,7 @@ export class ChartPane {
         2000,
         null,
         this.cfg.adjust !== false,
+        !!this.app.settings.extendedHours,
       );
       this.mtf[tf] = { bars: r.candles, at: Date.now() };
     } catch (e) {
@@ -767,8 +795,9 @@ export class ChartPane {
           dataA: da,
           dataB: db,
           color: z.color || "#2962ff",
-          // `split === false` means one colour only; older zones have no `split` flag at all.
-          color2: z.split === false ? null : z.color2 || null,
+          // `split === false` means one colour only; ZoneFill ignores the second colour then.
+          color2: z.color2 || null,
+          split: z.split,
           opacity: Number.isFinite(z.opacity) ? z.opacity : 0.18,
         });
         a.attachPrimitive(prim);
@@ -1150,6 +1179,9 @@ export class ChartPane {
     const uid = newUid();
     // A saved default from the settings dialog supplies inputs and style for every new instance.
     const base = structuredClone(this.app.state.indicatorDefaults?.[id] || {});
+    // An indicator definition can ship its own default fills (e.g. a cloud or band envelope).
+    if (!base.zones?.length && BY_ID[id]?.zones?.length)
+      base.zones = structuredClone(BY_ID[id].zones);
     // A source like "ind:<uid>:value" points at one specific indicator, so it cannot be reused
     // on a different chart; fall back to the close price.
     if (String(base.params?.source || "").startsWith("ind:")) base.params.source = "close";
@@ -1546,6 +1578,7 @@ export class ChartPane {
           5,
           null,
           this.cfg.adjust !== false,
+          !!this.app.settings.extendedHours,
         );
         this.merge(r.candles);
       } catch {
@@ -1568,17 +1601,11 @@ export class ChartPane {
 
   merge(newBars) {
     if (!this.bars.length || this.replay) return;
-    let changed = false;
-    for (const b of newBars) {
-      const last = this.bars.at(-1);
-      if (b.time === last.time) {
-        this.bars[this.bars.length - 1] = b;
-        changed = true;
-      } else if (b.time > last.time) {
-        this.bars.push(b);
-        changed = true;
-      }
-    }
+    // Capture the viewport before touching the series: a tick may reveal the new bar but must
+    // never shift what the user is looking at.
+    const prevRange = this.chart.timeScale().getVisibleLogicalRange();
+    const prevN = this.shown.length;
+    const { changed } = mergeBars(this.bars, newBars);
     if (!changed) return;
     const last = this.bars.at(-1);
     this.app.onPrice(this.cfg.symbol, last.close);
@@ -1593,24 +1620,60 @@ export class ChartPane {
       "baseline",
       "columns",
     ].includes(this.cfg.type);
-    if (simple) {
-      this.shown = this.bars;
-      if (this.times.at(-1) !== this.toChart(last.time))
-        this.times.push(this.toChart(last.time));
+    if (!simple) {
+      const now = Date.now();
+      if (now - (this.mtfCheckedAt || 0) > 60000) {
+        this.mtfCheckedAt = now;
+        for (const [tf, h] of Object.entries(this.mtf || {})) if (now - h.at > 60000) this.loadMtf(tf);
+      }
+      if (now - (this.lastFull || 0) > 1500) {
+        this.lastFull = now;
+        this.render(false);
+      }
+      return;
+    }
+    this.shown = this.bars;
+    // `times` must stay index-aligned with `shown`: indicators use times[i] as the x-coordinate
+    // of bar i. A poll that appends several bars at once used to push only the last time, which
+    // left holes and fed `undefined` to lightweight-charts (a thrown "time must be of type
+    // isUTCTimestamp" that aborted the render and stranded the viewport).
+    this.times = this.shown.map((b) => this.toChart(b.time));
+    try {
       this.main.update(this.pointFor(last));
       this.volume?.update(this.volPoint(last));
+    } catch {
+      // An inconsistent series (usually an out-of-order time) cannot be patched incrementally:
+      // rebuild it instead of leaving the chart stranded.
+      this.render(false);
+      return;
     }
-    const now = Date.now();
-    if (now - (this.mtfCheckedAt || 0) > 60000) {
-      this.mtfCheckedAt = now;
-      for (const [tf, h] of Object.entries(this.mtf || {})) if (now - h.at > 60000) this.loadMtf(tf);
-    }
-    if (!simple || now - (this.lastFull || 0) > 1500) {
-      this.lastFull = now;
-      if (simple) {
+    try {
+      const now = Date.now();
+      if (now - (this.mtfCheckedAt || 0) > 60000) {
+        this.mtfCheckedAt = now;
+        for (const [tf, h] of Object.entries(this.mtf || {})) if (now - h.at > 60000) this.loadMtf(tf);
+      }
+      if (now - (this.lastFull || 0) > 1500) {
+        this.lastFull = now;
         this.renderIndicators();
         this.updateLegend();
-      } else this.render(false);
+      }
+    } finally {
+      this.restoreViewport(prevRange, prevN);
+    }
+  }
+
+  // Keep a tick from moving the display: at the right edge follow the new bars by their own
+  // width, otherwise put the viewport back exactly where the user left it.
+  restoreViewport(prevRange, prevN) {
+    const n = this.shown.length;
+    if (!prevRange || !n) return;
+    const ts = this.chart.timeScale();
+    if (prevN && prevRange.to >= prevN - 3) {
+      const w = Math.max(20, prevRange.to - prevRange.from);
+      ts.setVisibleLogicalRange({ from: n - w + 8, to: n + 8 });
+    } else {
+      ts.setVisibleLogicalRange({ from: prevRange.from, to: prevRange.to });
     }
   }
 

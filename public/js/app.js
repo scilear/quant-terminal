@@ -91,10 +91,12 @@ class App {
       volume: true,
       bars: 3000,
       utc: false,
+      extendedHours: false,
       stayInDrawMode: false,
       syncSymbol: false,
       syncTf: false,
-      syncCrosshair: false,
+      syncCrosshair: true,
+      syncRange: true,
       dailySrc: "auto",
       intradaySrc: "auto",
       ...this.state.settings,
@@ -291,6 +293,13 @@ class App {
       this.active.load({ keepView: true });
       this.persist();
     };
+    $("#ethBtn").onclick = () => {
+      this.settings.extendedHours = !this.settings.extendedHours;
+      // Reload at the right edge: turning pre/post on should reveal the session that is running now.
+      this.panes.forEach((p) => p.load());
+      this.syncToolbar();
+      this.persist();
+    };
     $("#fitBtn").onclick = () => this.active.resetScale();
     $("#saveLayoutBtn").onclick = () => this.saveWorkspacePrompt();
     $("#loadLayoutBtn").onclick = () => this.openWorkspaces();
@@ -315,6 +324,16 @@ class App {
     $("#syncTf").checked = !!this.settings.syncTf;
     $("#syncTf").onchange = (e) => {
       this.settings.syncTf = e.target.checked;
+      this.persist();
+    };
+    $("#syncRange").checked = !!this.settings.syncRange;
+    $("#syncRange").onchange = (e) => {
+      this.settings.syncRange = e.target.checked;
+      this.persist();
+    };
+    $("#syncCursor").checked = !!this.settings.syncCrosshair;
+    $("#syncCursor").onchange = (e) => {
+      this.settings.syncCrosshair = e.target.checked;
       this.persist();
     };
     $("#replayBtn").onclick = () => {
@@ -364,6 +383,7 @@ class App {
     $("#tfCustom").classList.toggle("on", !TF_QUICK.includes(p.cfg.tf));
     $("#chartType").value = p.cfg.type;
     $("#adjSel").value = p.cfg.adjust === false ? "raw" : "adj";
+    $("#ethBtn").classList.toggle("on", !!this.settings.extendedHours);
     $("#logBtn").classList.toggle("on", !!p.cfg.log);
     $("#replayBtn").classList.toggle("on", !!p.replay);
     const cfgTypes = ["renko", "linebreak", "range", "kagi", "pnf"];
@@ -654,11 +674,13 @@ class App {
           ? stored
           : contrastingColor(first);
       const two = z.split ?? !!z.color2;
-      return `<div class="zone-row"><label class="field">Fill from<select data-zfrom>${opts(from)}</select></label><label class="field">to<select data-zto>${opts(to)}</select></label><label class="field">First colour<input data-zcolor type="color" value="${first}"></label><label class="field">Second colour<input data-zcolor2 type="color" value="${second}" title="Used when the second line is above the first"></label><label class="field">Opacity<input data-zop type="range" min="0" max="100" step="1" value="${op}"><span class="zone-op">${op}%</span></label><div class="zone-actions"><label class="axis-label"><input data-zsplit type="checkbox" ${two ? "checked" : ""}> Two colours</label><button class="btn small" type="button" data-zswap title="Swap the two colours">Swap colours</button><button class="btn small danger" type="button" data-zdel title="Remove this zone">Remove</button></div></div>`;
+      // Dim the second swatch while the fill uses one colour, so it is clear that picking it is
+      // what turns the two-tone fill on (it used to look active but be silently ignored).
+      return `<div class="zone-row"><label class="field">Fill from<select data-zfrom>${opts(from)}</select></label><label class="field">to<select data-zto>${opts(to)}</select></label><label class="field">First colour<input data-zcolor type="color" value="${first}"></label><label class="field${two ? "" : " zone-off"}">Second colour<input data-zcolor2 type="color" value="${second}" title="${two ? "Used when the second line is above the first" : "Pick a colour to turn the two-tone fill on"}"></label><label class="field">Opacity<input data-zop type="range" min="0" max="100" step="1" value="${op}"><span class="zone-op">${op}%</span></label><div class="zone-actions"><label class="axis-label"><input data-zsplit type="checkbox" ${two ? "checked" : ""}> Two colours</label><button class="btn small" type="button" data-zswap title="Swap the two colours">Swap colours</button><button class="btn small danger" type="button" data-zdel title="Remove this zone">Remove</button></div></div>`;
     };
     const zoneSection =
       def.outputs.length >= 2
-        ? `<h4>Zones between lines</h4><div id="zoneRows">${(ind.zones || []).map(zoneRow).join("")}</div><button class="btn small" type="button" data-addzone>Add zone</button><p class="hint-text">Fill the area between two outputs of this indicator. Tick “Two colours” to switch the fill colour depending on which line is above; use “Swap colours” when the two lines never cross and you want the other colour. Opacity 0% is invisible, 100% is solid.</p>`
+        ? `<h4>Zones between lines</h4><div id="zoneRows">${(ind.zones || []).map(zoneRow).join("")}</div><button class="btn small" type="button" data-addzone>Add zone</button><p class="hint-text">Fill the area between two outputs of this indicator. Pick a second colour — or tick “Two colours” — to switch the fill colour depending on which line is above; use “Swap colours” when the two lines never cross and you want the other colour. Opacity 0% is invisible, 100% is solid.</p>`
         : "";
     const savedDefault = this.state.indicatorDefaults?.[ind.id];
     // Snapshot so closing the dialog without Apply can put the chart back as it was.
@@ -701,6 +723,14 @@ class App {
         card.querySelectorAll("[data-zop]").forEach((r) => {
           r.nextElementSibling.textContent = `${r.value}%`;
         });
+      const setTwo = (row, on) => {
+        const split = row.querySelector("[data-zsplit]");
+        if (split) split.checked = on;
+        row
+          .querySelector("[data-zcolor2]")
+          .closest(".field")
+          .classList.toggle("zone-off", !on);
+      };
       card.querySelector("[data-addzone]").onclick = () => {
         zonesBox.insertAdjacentHTML("beforeend", zoneRow({}));
         syncOpacity();
@@ -719,10 +749,12 @@ class App {
         }
       });
       zonesBox.addEventListener("change", (e) => {
+        if (!e.target.matches("[data-zsplit]")) return;
+        const row = e.target.closest(".zone-row");
+        setTwo(row, e.target.checked);
         // Turning two colours on while both swatches hold the same colour looks like nothing
         // happened, so seed a clearly different second colour.
-        if (e.target.matches("[data-zsplit]") && e.target.checked) {
-          const row = e.target.closest(".zone-row");
+        if (e.target.checked) {
           const c1 = row.querySelector("[data-zcolor]");
           const c2 = row.querySelector("[data-zcolor2]");
           if (c1.value.toLowerCase() === c2.value.toLowerCase()) {
@@ -734,6 +766,10 @@ class App {
       zonesBox.addEventListener("input", (e) => {
         if (e.target.matches("[data-zop]"))
           e.target.nextElementSibling.textContent = `${e.target.value}%`;
+        // Picking a second colour is an explicit request for the two-tone fill: turn it on rather
+        // than quietly saving a colour the chart would never draw.
+        if (e.target.matches("[data-zcolor2]"))
+          setTwo(e.target.closest(".zone-row"), true);
       });
     }
     const readForm = () => {
@@ -866,11 +902,13 @@ class App {
       <label class="field">Bars to load per chart<input id="sBars" type="number" min="200" max="20000" step="100" value="${s.bars}"></label>
       <label class="field">Time axis<select id="sUtc"><option value="0" ${!s.utc ? "selected" : ""}>My local time</option><option value="1" ${s.utc ? "selected" : ""}>UTC</option></select></label>
       <label class="field">Volume on the price chart<select id="sVol"><option value="1" ${s.volume ? "selected" : ""}>Show</option><option value="0" ${!s.volume ? "selected" : ""}>Hide</option></select></label>
+      <label class="field">Extended hours<select id="sExt"><option value="0" ${!s.extendedHours ? "selected" : ""}>Regular session only</option><option value="1" ${s.extendedHours ? "selected" : ""}>Include pre/post market</option></select></label>
       <label class="field">Daily charts use<select id="sDaily">${srcOpts(s.dailySrc || "auto", [["auto", "Auto (recommended)"], ["nasdaq", "Nasdaq"], ["yahoo", "Yahoo Finance"]])}</select></label>
       <label class="field">Intraday charts use<select id="sIntraday">${srcOpts(s.intradaySrc || "auto", [["auto", "Auto (recommended)"], ["yahoo", "Yahoo Finance"], ["nasdaq", "Nasdaq (today only)"], ["ibkr", "TWS (needs TWS running)"]])}</select></label>
       <label class="field">After placing a drawing<select id="sStay"><option value="0" ${!s.stayInDrawMode ? "selected" : ""}>Back to cursor</option><option value="1" ${s.stayInDrawMode ? "selected" : ""}>Keep the tool</option></select></label>
       <label class="field">Crosshair across charts<select id="sSync"><option value="0" ${!s.syncCrosshair ? "selected" : ""}>Independent</option><option value="1" ${s.syncCrosshair ? "selected" : ""}>Synced</option></select></label>
-    </div><p class="hint-text">Everything you save lives in the <code>data</code> folder next to the app, on your machine.</p>`,
+      <label class="field">Visible range across charts (same timeframe)<select id="sSyncRange"><option value="0" ${!s.syncRange ? "selected" : ""}>Independent</option><option value="1" ${s.syncRange ? "selected" : ""}>Synced</option></select></label>
+    </div><p class="hint-text">Extended hours adds pre-market (from 04:00) and post-market (to 20:00 New York) bars to US stock charts; Yahoo and TWS supply them. Everything you save lives in the <code>data</code> folder next to the app, on your machine.</p>`,
       { foot: '<button class="btn primary" data-ok>Save</button>' },
     );
     card.querySelector("[data-ok]").onclick = () => {
@@ -878,10 +916,12 @@ class App {
         bars: Math.max(200, Math.min(20000, Number($("#sBars").value) || 3000)),
         utc: $("#sUtc").value === "1",
         volume: $("#sVol").value === "1",
+        extendedHours: $("#sExt").value === "1",
         dailySrc: $("#sDaily").value,
         intradaySrc: $("#sIntraday").value,
         stayInDrawMode: $("#sStay").value === "1",
         syncCrosshair: $("#sSync").value === "1",
+        syncRange: $("#sSyncRange").value === "1",
       });
       this.closeModal();
       this.persist();
@@ -1053,6 +1093,28 @@ class App {
       const i = Math.max(0, Math.min(pane.shown.length - 1, Math.round(l)));
       const b = pane.shown[i];
       if (b) pane.chart.setCrosshairPosition(b.close, pane.times[i], pane.main);
+    }
+  }
+
+  // When one chart's visible time range changes, sync it to other charts with the same timeframe.
+  syncTimeRange(src, range) {
+    if (!this.settings.syncRange) return;
+    for (const pane of this.panes) {
+      if (pane === src || pane.cfg.tf !== src.cfg.tf || !pane.shown.length) continue;
+      // Only nudge a chart that is genuinely somewhere else; the engine snaps ranges to whole
+      // bars, so re-applying a range it has already rounded would start an endless echo.
+      const now = pane.chart.timeScale().getVisibleLogicalRange();
+      if (now && Math.abs(now.from - range.from) < 0.5 && Math.abs(now.to - range.to) < 0.5) continue;
+      try {
+        pane._syncingRange = true;
+        pane.chart.timeScale().setVisibleLogicalRange(range);
+      } catch {
+        /* older chart engine */
+      }
+      requestAnimationFrame(() => {
+        pane._syncingRange = false;
+        pane._lastRange = pane.chart.timeScale().getVisibleLogicalRange();
+      });
     }
   }
 

@@ -50,6 +50,7 @@ const OP_LABEL = {
 const SIGNAL_OUTPUTS = {
   bb_rsi_strategy: ["longEntry", "shortEntry"],
   double_b_hybrid: ["longEntry", "shortEntry"],
+  "custom:diy-custom-strategy-builder": ["longEntry", "shortEntry"],
 };
 const outputsOf = (def) => [
   ...def.outputs.map((o) => o.key),
