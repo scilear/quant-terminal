@@ -563,8 +563,8 @@ export class ChartPane {
 
   render(resetView) {
     const prevRange = this.chart.timeScale().getVisibleLogicalRange();
-    const atEnd =
-      prevRange && this.shown.length && prevRange.to >= this.shown.length - 3;
+    const prevN = this.shown.length;
+    const atEnd = prevRange && prevN && prevRange.to >= prevN - 3;
     if (
       this.mainType !== this.cfg.type ||
       !!this.volume !==
@@ -615,11 +615,23 @@ export class ChartPane {
         .setVisibleLogicalRange({ from: Math.max(0, n - width + 8), to: n + 8 });
       this._viewReset = null;
     } else if (this.shown.length && (this.replay || atEnd)) {
-      const w = prevRange ? Math.max(20, prevRange.to - prevRange.from) : 160;
       const n = this.shown.length;
-      this.chart
-        .timeScale()
-        .setVisibleLogicalRange({ from: n - w + 8, to: n + 8 });
+      if (prevRange) {
+        // Follow the bars that arrived, but keep the user's own right-hand offset: forcing the
+        // edge back to n + 8 moved the view by a few bars whenever the right edge sat slightly
+        // past (or short of) the last bar.
+        const d = prevN ? n - prevN : 0;
+        this.chart
+          .timeScale()
+          .setVisibleLogicalRange({
+            from: prevRange.from + d,
+            to: prevRange.to + d,
+          });
+      } else {
+        this.chart
+          .timeScale()
+          .setVisibleLogicalRange({ from: Math.max(0, n - 160), to: n + 8 });
+      }
     }
     this.renderCompare();
     this.renderIndicators();
@@ -1743,9 +1755,13 @@ export class ChartPane {
     const n = this.shown.length;
     if (!prevRange || !n) return;
     const ts = this.chart.timeScale();
-    if (prevN && prevRange.to >= prevN - 3) {
-      const w = Math.max(20, prevRange.to - prevRange.from);
-      ts.setVisibleLogicalRange({ from: n - w + 8, to: n + 8 });
+    // At the live edge, follow the new bars by their own width while keeping the user's own
+    // right-hand offset. Forcing the edge back to n + 8 moved the view by a few bars whenever a
+    // small pan or zoom left it slightly elsewhere, which read as the chart snapping to the right.
+    // Further back, put the viewport back exactly where the user left it.
+    if (prevN && prevRange.to >= prevN - 1) {
+      const d = n - prevN;
+      ts.setVisibleLogicalRange({ from: prevRange.from + d, to: prevRange.to + d });
     } else {
       ts.setVisibleLogicalRange({ from: prevRange.from, to: prevRange.to });
     }
