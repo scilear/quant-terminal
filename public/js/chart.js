@@ -12,6 +12,12 @@ import {
   pointFigure,
   mergeBars,
 } from "../lib/series.js";
+import {
+  edgeRange,
+  edgeRangeLike,
+  followRange,
+  isAtEdge,
+} from "../lib/viewport.js";
 import { DrawingLayer, TOOL_BY_ID } from "./drawings.js";
 import { VolumeProfile, SessionVolumeProfile } from "./volume-profile.js";
 import { ZoneFill } from "./zones.js";
@@ -148,6 +154,11 @@ export class ChartPane {
     this.quoteTimer = null;
     this._legendIndex = null;
     this._viewReset = null;
+    // The window this chart last asked the engine to show, and a request to snap to the live edge
+    // once new data is in. The engine applies range writes asynchronously, so these are the only
+    // safe inputs for a follow-up render.
+    this._viewTarget = null;
+    this._pendingEdge = false;
     this.indPane = {};
     this.subLegends = new Map();
     this.zonePrims = [];
@@ -167,10 +178,22 @@ export class ChartPane {
     // this chart: re-renders, live ticks and our own writes also move the time scale, and echoing
     // those between charts used to bounce the two views back and forth.
     this._lastInputAt = 0;
+    // While the user is panning or zooming, the engine's range is the truth and is adopted on
+    // every change; between gestures the window the app asked for is the truth. This is what
+    // keeps a tick from moving a chart the user deliberately scrolled away from the edge, while
+    // still letting a fresh symbol open at the end.
+    this._viewDragging = false;
+    this._viewReleaseTimer = null;
     const touched = () => {
       this._lastInputAt = Date.now();
       // A real pan or zoom wins over a pending post-switch reset.
       this._viewReset = null;
+      this._viewDragging = true;
+      this._viewTarget = null;
+      clearTimeout(this._viewReleaseTimer);
+      this._viewReleaseTimer = setTimeout(() => {
+        this._viewDragging = false;
+      }, 400);
     };
     for (const ev of ["pointerdown", "wheel", "touchstart"])
       this.chartEl.addEventListener(ev, touched, { passive: true });
@@ -181,11 +204,25 @@ export class ChartPane {
       if (!range) return;
       const prev = this._lastRange;
       this._lastRange = range;
+      if (this._viewDragging) this._viewTarget = range;
       if (this._syncingRange) return; // our own write: the other chart already has it
       if (Date.now() - this._lastInputAt > 500) return; // a layout pass or a tick, not the user
       if (!prev || (prev.from === range.from && prev.to === range.to)) return;
       this.app?.syncTimeRange?.(this, range);
     });
+  }
+
+  // Ask the engine for a window and remember it as the truth until the engine reports the same
+  // view. Reading getVisibleLogicalRange() right after a write is unreliable (the write lands on
+  // the next frame), and that stale read is what used to move a chart back after a symbol switch.
+  setViewRange(range) {
+    if (!range) return;
+    this._viewTarget = { from: range.from, to: range.to };
+    try {
+      this.chart.timeScale().setVisibleLogicalRange(range);
+    } catch {
+      /* chart engine not ready yet */
+    }
   }
 
   // Replace this chart's whole configuration (used when a saved layout is loaded) and reload it.
@@ -460,6 +497,9 @@ export class ChartPane {
       this.events = r.events || [];
       this.bars = r.candles;
       this.mtf = {};
+      // An MTF fetch for the previous symbol may still be in flight; it must not block the new
+      // symbol's fetch for the same timeframe (and its result is discarded by the token check).
+      this.mtfLoading = {};
       this.replay = null;
       this.el.querySelector(".replay-bar")?.remove();
       this.drawings.setItems(this.app.getDrawings(r.symbol));
@@ -481,11 +521,12 @@ export class ChartPane {
   }
 
   async loadCompare() {
-    this.compareData = {};
+    const token = this.loadToken;
+    const data = {};
     await Promise.all(
       this.cfg.compare.map(async (sym) => {
         try {
-          this.compareData[sym] = (
+          data[sym] = (
             await api.candles(
               sym,
               this.cfg.tf,
@@ -496,10 +537,12 @@ export class ChartPane {
             )
           ).candles;
         } catch {
-          this.compareData[sym] = [];
+          data[sym] = [];
         }
       }),
     );
+    // A newer load (another symbol or timeframe) owns the chart now; don't clobber its compares.
+    if (token === this.loadToken) this.compareData = data;
   }
 
   showMsg(text) {
@@ -562,9 +605,14 @@ export class ChartPane {
   }
 
   render(resetView) {
-    const prevRange = this.chart.timeScale().getVisibleLogicalRange();
+    // Use the window we last asked for, not the engine's report: a range write lands on the next
+    // frame, so a render that follows a symbol switch would otherwise read the *previous* symbol's
+    // window and move the view back in time. After real user input _viewTarget is null and the
+    // live range is the truth again.
+    const prevRange =
+      this._viewTarget || this.chart.timeScale().getVisibleLogicalRange();
     const prevN = this.shown.length;
-    const atEnd = prevRange && prevN && prevRange.to >= prevN - 3;
+    const atEnd = isAtEdge(prevRange, prevN);
     if (
       this.mainType !== this.cfg.type ||
       !!this.volume !==
@@ -597,41 +645,29 @@ export class ChartPane {
     // Anchor the viewport before drawing anything that can fail. setData may park the chart at
     // the far left, and a throwing indicator or compare series used to leave it there — which
     // read as the chart "going back in time" after a timeframe switch.
-    if (resetView && this.shown.length) {
-      const r = {
-        from: Math.max(0, this.shown.length - 160),
-        to: this.shown.length + 8,
-      };
-      // Remember it: an MTF indicator finishing its fetch calls render(false) moments later, and
-      // that used to re-anchor using the *previous* timeframe's width — a zoomed-out weekly view
-      // became a 1h window starting months back. The next non-reset render keeps this window.
+    //
+    // A reset requested while the data was still empty stays pending, so it is honoured when the
+    // first bars finally arrive instead of being swallowed.
+    if (resetView) this._pendingEdge = true;
+    const toEdge = this._pendingEdge;
+    if (toEdge && this.shown.length) {
+      this._pendingEdge = false;
+      const r = edgeRange(this.shown.length);
+      // Remember the width: an MTF indicator finishing its fetch calls render(false) moments
+      // later, and that must keep this window rather than reuse a previous timeframe's width.
       this._viewReset = r;
-      this.chart.timeScale().setVisibleLogicalRange(r);
+      this.setViewRange(r);
     } else if (this._viewReset && this.shown.length) {
-      const n = this.shown.length;
-      const width = Math.max(20, this._viewReset.to - this._viewReset.from);
-      this.chart
-        .timeScale()
-        .setVisibleLogicalRange({ from: Math.max(0, n - width + 8), to: n + 8 });
+      this.setViewRange(edgeRangeLike(this._viewReset, this.shown.length));
       this._viewReset = null;
-    } else if (this.shown.length && (this.replay || atEnd)) {
-      const n = this.shown.length;
-      if (prevRange) {
-        // Follow the bars that arrived, but keep the user's own right-hand offset: forcing the
-        // edge back to n + 8 moved the view by a few bars whenever the right edge sat slightly
-        // past (or short of) the last bar.
-        const d = prevN ? n - prevN : 0;
-        this.chart
-          .timeScale()
-          .setVisibleLogicalRange({
-            from: prevRange.from + d,
-            to: prevRange.to + d,
-          });
-      } else {
-        this.chart
-          .timeScale()
-          .setVisibleLogicalRange({ from: Math.max(0, n - 160), to: n + 8 });
-      }
+    } else if (this.shown.length && !this._pendingEdge && (this.replay || atEnd)) {
+      // Follow the bars that arrived, but keep the user's own right-hand offset: forcing the
+      // edge back to n + 8 moved the view by a few bars whenever the right edge sat slightly
+      // past (or short of) the last bar.
+      const next =
+        followRange(prevRange, prevN, this.shown.length) ||
+        edgeRange(this.shown.length);
+      if (next) this.setViewRange(next);
     }
     this.renderCompare();
     this.renderIndicators();
@@ -693,6 +729,10 @@ export class ChartPane {
   async loadMtf(tf) {
     this.mtfLoading ||= {};
     if (this.mtfLoading[tf]) return;
+    // The chart can switch symbol or timeframe while this fetch is in flight. The result then
+    // belongs to a chart that no longer exists: applying it would show the old symbol's higher
+    // timeframe bars, and its render would fight the new symbol's viewport.
+    const token = this.loadToken;
     this.mtfLoading[tf] = true;
     try {
       if (parseTf(tf).seconds < parseTf(this.cfg.tf).seconds) throw new Error(`Pick a timeframe at or above the chart's (${this.cfg.tf})`);
@@ -704,11 +744,14 @@ export class ChartPane {
         this.cfg.adjust !== false,
         !!this.app.settings.extendedHours,
       );
+      if (token !== this.loadToken) return;
       this.mtf[tf] = { bars: r.candles, at: Date.now() };
     } catch (e) {
+      if (token !== this.loadToken) return;
       this.mtf[tf] = { error: e.message, at: Date.now() };
+    } finally {
+      if (token === this.loadToken) delete this.mtfLoading[tf];
     }
-    delete this.mtfLoading[tf];
     this.render(false);
   }
 
@@ -1636,6 +1679,10 @@ export class ChartPane {
       ? 3000
       : 10000;
     const tick = async () => {
+      // stopLive() clears the timer but cannot cancel a request already in flight. Without this
+      // check the old symbol's candles would be merged into the new symbol's series and the tick
+      // would keep polling the symbol the chart no longer shows.
+      const token = this.loadToken;
       try {
         const r = await api.candles(
           this.cfg.symbol,
@@ -1645,10 +1692,12 @@ export class ChartPane {
           this.cfg.adjust !== false,
           !!this.app.settings.extendedHours,
         );
+        if (token !== this.loadToken) return;
         this.merge(r.candles);
       } catch {
         /* keep trying */
       }
+      if (token !== this.loadToken) return;
       this.liveTimer = setTimeout(tick, kind);
     };
     this.liveTimer = setTimeout(tick, kind);
@@ -1663,13 +1712,18 @@ export class ChartPane {
       this.quote = null;
       return;
     }
+    const token = this.loadToken;
+    const symbol = this.cfg.symbol;
     try {
-      const q = (await api.quotes([this.cfg.symbol]))[this.cfg.symbol];
+      const q = (await api.quotes([symbol]))[symbol];
+      // The chart may have moved to another symbol while the quote was in flight.
+      if (token !== this.loadToken || symbol !== this.cfg.symbol) return;
       this.quote = q && !q.error ? q : null;
       this.updateLegend(this._legendIndex);
     } catch {
       /* keep the last quote on screen and try again */
     }
+    if (token !== this.loadToken) return;
     this.quoteTimer = setTimeout(() => this.pollQuote(), 10000);
   }
 
@@ -1688,8 +1742,10 @@ export class ChartPane {
   merge(newBars) {
     if (!this.bars.length || this.replay) return;
     // Capture the viewport before touching the series: a tick may reveal the new bar but must
-    // never shift what the user is looking at.
-    const prevRange = this.chart.timeScale().getVisibleLogicalRange();
+    // never shift what the user is looking at. Prefer the window we last asked for: right after a
+    // switch the engine may still be reporting the previous symbol's range.
+    const prevRange =
+      this._viewTarget || this.chart.timeScale().getVisibleLogicalRange();
     const prevN = this.shown.length;
     const { changed } = mergeBars(this.bars, newBars);
     if (!changed) return;
@@ -1754,17 +1810,13 @@ export class ChartPane {
   restoreViewport(prevRange, prevN) {
     const n = this.shown.length;
     if (!prevRange || !n) return;
-    const ts = this.chart.timeScale();
-    // At the live edge, follow the new bars by their own width while keeping the user's own
-    // right-hand offset. Forcing the edge back to n + 8 moved the view by a few bars whenever a
-    // small pan or zoom left it slightly elsewhere, which read as the chart snapping to the right.
-    // Further back, put the viewport back exactly where the user left it.
-    if (prevN && prevRange.to >= prevN - 1) {
-      const d = n - prevN;
-      ts.setVisibleLogicalRange({ from: prevRange.from + d, to: prevRange.to + d });
-    } else {
-      ts.setVisibleLogicalRange({ from: prevRange.from, to: prevRange.to });
-    }
+    // A symbol switch that landed while this tick was in flight must not restore the old symbol's
+    // window: if an edge reset is pending, the reset owns the viewport.
+    if (this._pendingEdge) return;
+    // At the live edge follow the new bars by their own width while keeping the user's own
+    // right-hand offset; further back hold the window exactly. See followRange for the why.
+    const next = followRange(prevRange, prevN, n);
+    if (next) this.setViewRange(next);
   }
 
   // ---------- bar replay ----------

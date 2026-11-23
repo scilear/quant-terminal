@@ -1107,7 +1107,10 @@ class App {
       if (now && Math.abs(now.from - range.from) < 0.5 && Math.abs(now.to - range.to) < 0.5) continue;
       try {
         pane._syncingRange = true;
-        pane.chart.timeScale().setVisibleLogicalRange(range);
+        // Route through the pane so its remembered window follows the linked range; a later
+        // render or tick must not restore the pre-sync window.
+        if (pane.setViewRange) pane.setViewRange(range);
+        else pane.chart.timeScale().setVisibleLogicalRange(range);
       } catch {
         /* older chart engine */
       }
