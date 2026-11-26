@@ -159,6 +159,10 @@ export class ChartPane {
     // safe inputs for a follow-up render.
     this._viewTarget = null;
     this._pendingEdge = false;
+    // Set when the symbol or timeframe changes; forces the next render to the live edge and
+    // clears any viewport intent from the previous symbol. This guarantees that clicking a new
+    // symbol in the watchlist always shows the latest data, not a stale range from the old symbol.
+    this._symbolChanged = false;
     this.indPane = {};
     this.subLegends = new Map();
     this.zonePrims = [];
@@ -503,6 +507,13 @@ export class ChartPane {
       this.replay = null;
       this.el.querySelector(".replay-bar")?.remove();
       this.drawings.setItems(this.app.getDrawings(r.symbol));
+      // A symbol/timeframe change must always land on the latest bar. Clear any viewport intent
+      // from the previous symbol (edge resets, remembered ranges, pending MTF renders) so they
+      // cannot drag the new symbol's view back to an old date.
+      this._viewReset = null;
+      this._viewTarget = null;
+      this._pendingEdge = false;
+      this._symbolChanged = true;
       this.showMsg(
         this.bars.length ? "" : "No data for this symbol and timeframe.",
       );
@@ -648,10 +659,14 @@ export class ChartPane {
     //
     // A reset requested while the data was still empty stays pending, so it is honoured when the
     // first bars finally arrive instead of being swallowed.
-    if (resetView) this._pendingEdge = true;
+    // A symbol/timeframe change (_symbolChanged) always forces the edge, ignoring any stale
+    // viewport intent from the previous symbol (e.g. a panned range or a pending MTF render).
+    const forceEdge = this._symbolChanged || resetView;
+    if (forceEdge) this._pendingEdge = true;
     const toEdge = this._pendingEdge;
     if (toEdge && this.shown.length) {
       this._pendingEdge = false;
+      this._symbolChanged = false;
       const r = edgeRange(this.shown.length);
       // Remember the width: an MTF indicator finishing its fetch calls render(false) moments
       // later, and that must keep this window rather than reuse a previous timeframe's width.
