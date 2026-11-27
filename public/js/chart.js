@@ -616,6 +616,28 @@ export class ChartPane {
   }
 
   render(resetView) {
+    // A render can be requested from inside another one: loadMtf() finishes synchronously when the
+    // requested timeframe is below the chart's own (it throws before its first await), and its
+    // render lands in the middle of renderIndicators(). Rebuilding the series there clears
+    // indSeries while the outer loop keeps adding new ones, so those series are orphaned on the
+    // chart and a later removeIndicator() can never take them down. Finish the render in flight
+    // first, then run the deferred one so the rebuild sees a complete, tracked set.
+    if (this._rendering) {
+      this._renderAgain = { resetView: !!resetView || !!this._renderAgain?.resetView };
+      return;
+    }
+    this._rendering = true;
+    try {
+      this.renderNow(resetView);
+    } finally {
+      this._rendering = false;
+    }
+    const again = this._renderAgain;
+    this._renderAgain = null;
+    if (again) this.render(again.resetView);
+  }
+
+  renderNow(resetView) {
     // Use the window we last asked for, not the engine's report: a range write lands on the next
     // frame, so a render that follows a symbol switch would otherwise read the *previous* symbol's
     // window and move the view back in time. After real user input _viewTarget is null and the
