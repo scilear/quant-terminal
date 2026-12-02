@@ -151,6 +151,7 @@ export class ChartPane {
     this.extraMarkers = [];
     this.replay = null;
     this.quote = null;
+    this.quoteLine = null;
     this.quoteTimer = null;
     this._legendIndex = null;
     this._viewReset = null;
@@ -340,6 +341,9 @@ export class ChartPane {
     if (this.main) {
       this.main.detachPrimitive(this.drawings);
       this.chart.removeSeries(this.main);
+      // The price line belonged to the series that just went away; createPriceLine() cannot
+      // remove it from the new one.
+      this.quoteLine = null;
     }
     if (this.volume) {
       this.chart.removeSeries(this.volume);
@@ -483,6 +487,7 @@ export class ChartPane {
     const token = (this.loadToken = {});
     this.stopLive();
     this.quote = null;
+    this.applyQuoteLine();
     this.showMsg(`Loading ${ticker(this.cfg.symbol)}…`);
     try {
       const limit = this.app.settings.bars || 3000;
@@ -712,6 +717,7 @@ export class ChartPane {
     this.drawings.update();
     this.applyPriceScale();
     this.updateLegend();
+    this.applyQuoteLine();
   }
 
   renderCompare() {
@@ -1186,6 +1192,36 @@ export class ChartPane {
     return `<span class="quote-badge ${cls}"><span class="status">${label}</span><span>${fmtPrice(q.price)}</span><span>${move}(${fmtPct(q.changePct)})</span>${vol}</span>`;
   }
 
+  // The legend badge carries the pre/post price, but when extended-hours bars are off the chart
+  // itself still ends at the last regular-session bar. Draw the live sale as a dashed price line
+  // so the current after-hours price is on the chart too, and keep it moving with the quote poll.
+  applyQuoteLine() {
+    if (this.quoteLine) {
+      try {
+        this.main?.removePriceLine(this.quoteLine);
+      } catch {
+        /* the series was rebuilt underneath us */
+      }
+      this.quoteLine = null;
+    }
+    const q = this.quote;
+    if (!this.main || !q || !Number.isFinite(q.price)) return;
+    const status = String(q.status || "");
+    const pre = /pre/i.test(status);
+    const post = /after|post/i.test(status);
+    if (!pre && !post) return;
+    // On an intraday chart with extended hours on, the newest bar already is that pre/post sale.
+    if (this.app.settings.extendedHours && isIntraday(this.cfg.tf)) return;
+    this.quoteLine = this.main.createPriceLine({
+      price: q.price,
+      color: pre ? "#f7a600" : "#7e57c2",
+      lineWidth: 1,
+      lineStyle: LW.LineStyle.Dashed,
+      axisLabelVisible: true,
+      title: pre ? "PRE" : "AH",
+    });
+  }
+
   updateLegend(index = null) {
     this._legendIndex = index;
     const n = this.shown.length;
@@ -1212,8 +1248,11 @@ export class ChartPane {
       groups.get(pane).push(this.indicatorRow(ind, i));
     }
     html += (groups.get(0) || []).join("");
-    for (const note of this.notes || [])
-      html += `<div class="row note">${esc(note)}</div>`;
+    for (const note of this.notes || []) {
+      // The "hidden pre/post session" note doubles as the switch: click it to chart that session.
+      const ext = /turn on extended hours/i.test(note);
+      html += `<div class="row note${ext ? " act" : ""}"${ext ? ' data-act="ext"' : ""}>${esc(note)}</div>`;
+    }
     this.legendEl.innerHTML = html;
     this.legendEl.onclick = (e) => this.legendAction(e);
     const wanted = new Set([...groups.keys()].filter((k) => k > 0));
@@ -1299,6 +1338,7 @@ export class ChartPane {
     if (!btn) return;
     const act = btn.dataset.act;
     if (act === "symbol") return this.app.openSymbolSearch();
+    if (act === "ext") return this.app.toggleExtendedHours();
     if (act === "rmcompare") {
       this.cfg.compare = this.cfg.compare.filter(
         (s) => s !== btn.closest("[data-compare]").dataset.compare,
@@ -1747,6 +1787,7 @@ export class ChartPane {
     this.quoteTimer = null;
     if (this.replay || exchange(this.cfg.symbol) !== "US") {
       this.quote = null;
+      this.applyQuoteLine();
       return;
     }
     const token = this.loadToken;
@@ -1757,6 +1798,7 @@ export class ChartPane {
       if (token !== this.loadToken || symbol !== this.cfg.symbol) return;
       this.quote = q && !q.error ? q : null;
       this.updateLegend(this._legendIndex);
+      this.applyQuoteLine();
     } catch {
       /* keep the last quote on screen and try again */
     }

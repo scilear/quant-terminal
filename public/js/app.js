@@ -293,13 +293,7 @@ class App {
       this.active.load({ keepView: true });
       this.persist();
     };
-    $("#ethBtn").onclick = () => {
-      this.settings.extendedHours = !this.settings.extendedHours;
-      // Reload at the right edge: turning pre/post on should reveal the session that is running now.
-      this.panes.forEach((p) => p.load());
-      this.syncToolbar();
-      this.persist();
-    };
+    $("#ethBtn").onclick = () => this.toggleExtendedHours();
     $("#fitBtn").onclick = () => this.active.resetScale();
     $("#saveLayoutBtn").onclick = () => this.saveWorkspacePrompt();
     $("#loadLayoutBtn").onclick = () => this.openWorkspaces();
@@ -390,6 +384,15 @@ class App {
     $("#chartTypeCfg").style.display = cfgTypes.includes(p.cfg.type)
       ? "inline-flex"
       : "none";
+  }
+
+  // Pre/post-market bars are a chart-wide choice: every pane reloads so the change lands on the
+  // right edge and reveals the session that is running now.
+  toggleExtendedHours() {
+    this.settings.extendedHours = !this.settings.extendedHours;
+    this.panes.forEach((p) => p.load());
+    this.syncToolbar();
+    this.persist();
   }
 
   setTf(tf) {

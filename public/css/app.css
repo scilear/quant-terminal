@@ -459,6 +459,14 @@ select.tb option {
   white-space: normal;
   max-width: 420px;
 }
+.legend .note.act {
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.legend .note.act:hover {
+  color: #ffd27a;
+}
 .pane-msg {
   position: absolute;
   inset: 0;
