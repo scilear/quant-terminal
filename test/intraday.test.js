@@ -67,13 +67,48 @@ test("a later download returns the earlier one's bars (history deepens)", async 
   );
 });
 
+test("a drifting forming-bar timestamp does not pile up tiny bars", async () => {
+  // Yahoo stamps the open bar with the last trade time, which moves forward each poll.
+  const T5 = Math.floor(T0 / 300) * 300;
+  const first = await S.intradaySeries("US:IBM", "5m", async () => [
+    minute(T5 - 600),
+    minute(T5 - 300),
+    minute(T5 - 137),
+  ]);
+  assert.deepEqual(first.map((b) => b.time), [T5 - 600, T5 - 300]);
+  const second = await S.intradaySeries("US:IBM", "5m", async () => [
+    minute(T5 - 42),
+  ]);
+  assert.deepEqual(
+    second.map((b) => b.time),
+    [T5 - 600, T5 - 300],
+    "the next poll tops up the open bar instead of appending",
+  );
+  const third = await S.intradaySeries("US:IBM", "5m", async () => [
+    minute(T5 + 13),
+  ]);
+  assert.deepEqual(
+    third.map((b) => b.time),
+    [T5 - 600, T5 - 300, T5],
+    "crossing the boundary starts exactly one new bar, on the grid",
+  );
+  const onDisk = JSON.parse(
+    fs.readFileSync(
+      path.join(process.env.QT_DATA_DIR, "intraday", "US_IBM_5m.json"),
+      "utf8",
+    ),
+  );
+  assert.deepEqual(onDisk.map((b) => b.time), third.map((b) => b.time));
+});
+
 test("a failing feed falls back to stored history instead of throwing", async () => {
-  await S.intradaySeries("US:MSFT", "5m", async () => [minute(T0 - 300)]);
+  const at = Math.floor(T0 / 300) * 300 - 300;
+  await S.intradaySeries("US:MSFT", "5m", async () => [minute(at)]);
   const out = await S.intradaySeries("US:MSFT", "5m", async () => {
     throw new Error("Yahoo is rate limiting this connection");
   });
   assert.equal(out.length, 1);
-  assert.equal(out[0].time, T0 - 300);
+  assert.equal(out[0].time, at, "the stored bar comes back on its 5m boundary");
 });
 
 test("a feed with no bars does not erase what is stored", async () => {

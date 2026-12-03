@@ -64,20 +64,32 @@ export function resample(bars, tf) {
 // Merge a poll's bars into a growing history in place: a bar with the newest timestamp replaces
 // the last one, anything newer is appended, older/duplicate bars are ignored. Returns how many
 // bars were appended so callers can keep parallel arrays (e.g. chart times) index-aligned.
-export function mergeBars(bars, newBars) {
+//
+// `stepSeconds` is the bar width. Some feeds (Yahoo) stamp the still-forming bar with the last
+// trade's time instead of the bar's boundary, so that timestamp drifts forward with every poll.
+// Without the bucket check each tick appended another few-second "bar" inside the interval that
+// is already on the chart, leaving a tail of tiny bars. Treating a poll inside the last bar's
+// bucket as an update to that bar keeps one bar per interval.
+export function mergeBars(bars, newBars, stepSeconds = 0) {
   let appended = 0;
   let changed = false;
+  const bucket = (t) =>
+    stepSeconds > 0 ? Math.floor(t / stepSeconds) * stepSeconds : t;
   for (const b of newBars || []) {
     const last = bars.at(-1);
     if (!last) {
       bars.push(b);
       appended++;
       changed = true;
-    } else if (b.time === last.time) {
-      bars[bars.length - 1] = b;
+    } else if (
+      b.time === last.time ||
+      (stepSeconds > 0 && bucket(b.time) === bucket(last.time))
+    ) {
+      // Keep the bar's own timestamp (the bucket boundary) so the x-axis doesn't creep.
+      bars[bars.length - 1] = b.time === last.time ? b : { ...b, time: last.time };
       changed = true;
     } else if (b.time > last.time) {
-      bars.push(b);
+      bars.push(stepSeconds > 0 ? { ...b, time: bucket(b.time) } : b);
       appended++;
       changed = true;
     }

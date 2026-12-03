@@ -162,6 +162,37 @@ const actionsFixture = () => ({
   },
 });
 
+test("intraday bars are snapped to their interval, including the forming bar", () => {
+  // 09:35:00, 09:40:00, then a still-forming 09:45 bar stamped at 09:47:23.
+  const f = {
+    chart: {
+      result: [
+        {
+          meta: { gmtoffset: 0 },
+          timestamp: [1773910500, 1773910800, 1773911243],
+          indicators: {
+            quote: [
+              {
+                open: [1, 2, 3],
+                high: [1, 2, 3],
+                low: [1, 2, 3],
+                close: [1, 2, 3],
+                volume: [1, 1, 1],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  };
+  const bars = P.parseYahoo(f, "5m", true);
+  assert.deepEqual(
+    bars.map((b) => b.time),
+    [1773910500, 1773910800, 1773911100],
+    "the forming bar sits on the 5m boundary so it updates in place",
+  );
+});
+
 test("adjusted bars follow adjclose; raw bars undo the split and mark the events", () => {
   const f = actionsFixture();
   const adj = P.parseYahoo(f, "1D", true);

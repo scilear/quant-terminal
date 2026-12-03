@@ -1826,7 +1826,11 @@ export class ChartPane {
     const prevRange =
       this._viewTarget || this.chart.timeScale().getVisibleLogicalRange();
     const prevN = this.shown.length;
-    const { changed } = mergeBars(this.bars, newBars);
+    // Only intraday bars sit on a fixed clock grid. Weekly and monthly bars start on a weekday
+    // and a month boundary, which are not multiples of their nominal length, so snapping those
+    // would drag a new bar onto the previous one.
+    const step = isIntraday(this.cfg.tf) ? parseTf(this.cfg.tf).seconds : 0;
+    const { changed } = mergeBars(this.bars, newBars, step);
     if (!changed) return;
     const last = this.bars.at(-1);
     this.app.onPrice(this.cfg.symbol, last.close);

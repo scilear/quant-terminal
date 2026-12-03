@@ -123,3 +123,25 @@ test('mergeBars leaves the history alone when the poll has nothing new', () => {
   assert.equal(appended, 0);
   assert.deepEqual(base, [{ time: 100, close: 1 }]);
 });
+
+test('mergeBars tops up a drifting partial bar instead of appending tiny bars', () => {
+  // A 5-minute feed (300s) whose still-forming bar is stamped with the last trade time.
+  const base = [
+    { time: 0, close: 1 },
+    { time: 300, close: 2 },
+  ];
+  const poll = [
+    { time: 300 + 12, close: 3 }, // same 5m bucket: update, don't append
+    { time: 300 + 41, close: 4 }, // bucket still open: update again
+  ];
+  const { changed, appended } = mergeBars(base, poll, 300);
+  assert.equal(changed, true);
+  assert.equal(appended, 0, 'no fake bars inside the open interval');
+  assert.deepEqual(base.map((b) => b.time), [0, 300], 'x-axis stays on the boundary');
+  assert.equal(base.at(-1).close, 4, 'the latest tick wins');
+
+  // Crossing into the next bucket is a genuinely new bar.
+  const next = mergeBars(base, [{ time: 601, close: 5 }], 300);
+  assert.equal(next.appended, 1);
+  assert.deepEqual(base.map((b) => b.time), [0, 300, 600]);
+});
