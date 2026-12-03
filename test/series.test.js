@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseTf, resample, bucketStart, nativeBase, heikinAshi, renko, lineBreak, toCsv, mergeBars } from '../public/lib/series.js';
+import { parseTf, resample, bucketStart, nativeBase, heikinAshi, renko, lineBreak, toCsv, mergeBars, usSessionAt, isExtendedSession } from '../public/lib/series.js';
+import { extendedRuns } from '../public/js/session-shade.js';
 
 const bars = JSON.parse(readFileSync(new URL('./fixtures/btc-1d.json', import.meta.url), 'utf8'));
 
@@ -16,6 +17,31 @@ test('weekly buckets start on Monday 00:00 UTC', () => {
   const t = Date.UTC(2026, 9, 15, 13) / 1000; // Thursday 15 Oct 2026
   assert.equal(new Date(bucketStart(t, '1W') * 1000).toISOString(), '2026-10-12T00:00:00.000Z');
   assert.equal(new Date(bucketStart(t, '1M') * 1000).toISOString(), '2026-10-01T00:00:00.000Z');
+});
+
+test('US sessions split pre, regular and post in New York time', () => {
+  const T = (s) => Date.parse(s) / 1000;
+  assert.equal(usSessionAt(T('2026-11-10T13:00:00Z')), 'pre'); // 08:00 ET
+  assert.equal(usSessionAt(T('2026-11-10T15:00:00Z')), 'regular'); // 10:00 ET
+  assert.equal(usSessionAt(T('2026-11-10T22:00:00Z')), 'post'); // 17:00 ET
+  assert.equal(usSessionAt(T('2026-11-14T15:00:00Z')), 'closed'); // Saturday
+  assert.equal(isExtendedSession(T('2026-11-10T13:00:00Z')), true);
+  assert.equal(isExtendedSession(T('2026-11-10T15:00:00Z')), false);
+});
+
+test('extended-hours shading groups consecutive pre/post bars and breaks at the overnight gap', () => {
+  const bar = (s) => ({ time: Date.parse(s) / 1000 });
+  const bars = [
+    bar('2026-11-09T10:00:00Z'), // 05:00 ET pre
+    bar('2026-11-09T10:05:00Z'),
+    bar('2026-11-09T14:30:00Z'), // 09:30 ET regular
+    bar('2026-11-09T14:35:00Z'),
+    bar('2026-11-09T21:00:00Z'), // 16:00 ET post
+    bar('2026-11-09T21:05:00Z'),
+    bar('2026-11-10T10:00:00Z'), // next day pre: an overnight gap starts a new run
+    bar('2026-11-10T10:05:00Z'),
+  ];
+  assert.deepEqual(extendedRuns(bars, 300), [[0, 1], [4, 5], [6, 7]]);
 });
 
 test('resampling keeps OHLC semantics and sums volume', () => {

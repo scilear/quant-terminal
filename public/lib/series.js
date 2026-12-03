@@ -16,6 +16,60 @@ export function parseTf(tf) {
 
 export const isIntraday = (tf) => parseTf(tf).seconds < 86400;
 
+// US equity sessions in New York wall time: pre 04:00-09:30, regular 09:30-16:00, post
+// 16:00-20:00. Bar times are UTC seconds, so the offset is resolved once per UTC day.
+const NY_OFFSET = new Map();
+export function nyOffsetSeconds(t) {
+  const day = Math.floor(t / 86400);
+  let off = NY_OFFSET.get(day);
+  if (off === undefined) {
+    // Noon UTC is always inside the same New York calendar day, so one lookup per day is enough.
+    const probe = day * 86400 + 12 * 3600;
+    const p = Object.fromEntries(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23",
+      })
+        .formatToParts(new Date(probe * 1000))
+        .map((x) => [x.type, x.value]),
+    );
+    const wall = Date.UTC(
+      Number(p.year),
+      Number(p.month) - 1,
+      Number(p.day),
+      Number(p.hour),
+      Number(p.minute),
+      Number(p.second),
+    );
+    off = wall / 1000 - probe;
+    NY_OFFSET.set(day, off);
+  }
+  return off;
+}
+
+// "pre" | "regular" | "post" | "closed" for a UTC-seconds timestamp.
+export function usSessionAt(t) {
+  const local = t + nyOffsetSeconds(t);
+  const weekday = new Date(local * 1000).getUTCDay();
+  if (weekday === 0 || weekday === 6) return "closed";
+  const mins = Math.floor((local % 86400) / 60);
+  if (mins >= 240 && mins < 570) return "pre";
+  if (mins >= 570 && mins < 960) return "regular";
+  if (mins >= 960 && mins < 1200) return "post";
+  return "closed";
+}
+
+export const isExtendedSession = (t) => {
+  const s = usSessionAt(t);
+  return s === "pre" || s === "post";
+};
+
 // Start of the bucket a bar at time t (UTC seconds) belongs to.
 export function bucketStart(t, tf) {
   const { n, unit } = parseTf(tf);

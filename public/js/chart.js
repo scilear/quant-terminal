@@ -19,6 +19,7 @@ import {
   isAtEdge,
 } from "../lib/viewport.js";
 import { DrawingLayer, TOOL_BY_ID } from "./drawings.js";
+import { SessionShade } from "./session-shade.js";
 import { VolumeProfile, SessionVolumeProfile } from "./volume-profile.js";
 import { ZoneFill } from "./zones.js";
 
@@ -309,6 +310,7 @@ export class ChartPane {
       });
     });
     this.drawings = new DrawingLayer(this);
+    this.shade = new SessionShade(this);
     // TradingView-style scale menu: right-click the price axis (either side) for autoscale, invert,
     // scale type and moving the axis.
     this.chartEl.addEventListener("contextmenu", (e) => {
@@ -341,6 +343,7 @@ export class ChartPane {
     this.vpPrims = [];
     if (this.main) {
       this.main.detachPrimitive(this.drawings);
+      this.main.detachPrimitive(this.shade);
       this.chart.removeSeries(this.main);
       // The price line belonged to the series that just went away; createPriceLine() cannot
       // remove it from the new one.
@@ -410,6 +413,7 @@ export class ChartPane {
         wickDownColor: down,
       });
     this.main.attachPrimitive(this.drawings);
+    this.main.attachPrimitive(this.shade);
     this.markers = LW.createSeriesMarkers(this.main, []);
     this.mainType = t;
     if (
@@ -661,6 +665,7 @@ export class ChartPane {
       this.makeMainSeries();
     this.shown = this.visibleBars();
     this.times = this.shown.map((b) => this.toChart(b.time));
+    this.shade.refresh();
     const last = this.shown.at(-1)?.close || 1;
     const precision = last >= 100 ? 2 : last >= 1 ? 4 : last >= 0.01 ? 6 : 8;
     this.main.applyOptions({
