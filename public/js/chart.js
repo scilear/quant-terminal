@@ -323,9 +323,10 @@ export class ChartPane {
       }
       const onScale =
         side === "left" ? x <= scaleWidth : x >= r.width - scaleWidth;
-      if (!onScale) return;
       e.preventDefault();
-      this.openScaleMenu(e.clientX, e.clientY);
+      if (onScale) this.openScaleMenu(e.clientX, e.clientY);
+      // Somewhere on the plot: the chart menu, with a manual data refresh.
+      else this.openChartMenu(e.clientX, e.clientY);
     });
     this.makeMainSeries();
   }
@@ -1596,6 +1597,7 @@ export class ChartPane {
 
   openScaleMenu(clientX, clientY) {
     this.closeScaleMenu();
+    this.closeChartMenu();
     const side = this.scaleSide();
     let live = {};
     try {
@@ -1663,6 +1665,93 @@ export class ChartPane {
     this._scaleMenuAway = this._scaleMenuKey = null;
     this._scaleMenu?.remove();
     this._scaleMenu = null;
+  }
+
+  // ---------- chart menu ----------
+  // Right-clicking the plot offers a manual data refresh. It is deliberately separate from the
+  // price-axis menu: that one only changes how the scale is drawn, this one goes back to the data.
+  openChartMenu(clientX, clientY) {
+    this.closeScaleMenu();
+    this.closeChartMenu();
+    const menu = document.createElement("div");
+    menu.className = "scale-menu";
+    menu.setAttribute("role", "menu");
+    menu.innerHTML = `<button type="button" role="menuitem" data-cm="refresh" title="Ask the provider for this symbol's bars again"><span class="tick">↻</span>Refresh data</button>`;
+    menu.addEventListener("click", (e) => {
+      if (!e.target.closest("[data-cm]")) return;
+      this.closeChartMenu();
+      this.refreshData();
+    });
+    document.body.appendChild(menu);
+    const rect = menu.getBoundingClientRect();
+    const x = Math.max(4, Math.min(clientX, window.innerWidth - rect.width - 4));
+    const y = Math.max(4, Math.min(clientY, window.innerHeight - rect.height - 4));
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+    this._chartMenu = menu;
+    const away = (ev) => {
+      if (!menu.contains(ev.target)) this.closeChartMenu();
+    };
+    const key = (ev) => {
+      if (ev.key === "Escape") this.closeChartMenu();
+    };
+    setTimeout(() => {
+      document.addEventListener("pointerdown", away);
+      document.addEventListener("keydown", key);
+    }, 0);
+    this._chartMenuAway = away;
+    this._chartMenuKey = key;
+  }
+
+  closeChartMenu() {
+    if (this._chartMenuAway)
+      document.removeEventListener("pointerdown", this._chartMenuAway);
+    if (this._chartMenuKey)
+      document.removeEventListener("keydown", this._chartMenuKey);
+    this._chartMenuAway = this._chartMenuKey = null;
+    this._chartMenu?.remove();
+    this._chartMenu = null;
+  }
+
+  // Re-fetch the current symbol/timeframe from the provider, skipping the server's short cache.
+  // The bars are replaced wholesale (so a bad print goes away instead of living on as a merge
+  // victim), and the viewport stays where the user was looking.
+  async refreshData() {
+    if (this._refreshing) return;
+    this._refreshing = true;
+    const token = this.loadToken;
+    const symbol = this.cfg.symbol;
+    try {
+      const r = await api.candles(
+        symbol,
+        this.cfg.tf,
+        this.app.settings.bars || 3000,
+        null,
+        this.cfg.adjust !== false,
+        !!this.app.settings.extendedHours,
+        true,
+      );
+      // A symbol or timeframe switch owns the chart now; this answer is for the old one.
+      if (token !== this.loadToken || symbol !== this.cfg.symbol) return;
+      this.cfg.symbol = r.symbol;
+      this.provider = r.provider;
+      this.notes = r.notes || [];
+      this.events = r.events || [];
+      this.bars = r.candles;
+      // Higher-timeframe copies came from the same feed; let them be fetched again too.
+      this.mtf = {};
+      this.mtfLoading = {};
+      await this.loadCompare();
+      if (token !== this.loadToken) return;
+      this.render(false);
+      this.app.toast(
+        `Refreshed ${ticker(r.symbol)} · ${this.cfg.tf} · ${r.candles.length} bars`,
+      );
+    } catch (e) {
+      this.app.toast(`Couldn't refresh: ${esc(e.message)}`, "err");
+    } finally {
+      this._refreshing = false;
+    }
   }
 
   onScaleMenuItem(item, live) {
@@ -2016,6 +2105,8 @@ export class ChartPane {
 
   destroy() {
     this.stopLive();
+    this.closeScaleMenu();
+    this.closeChartMenu();
     clearInterval(this.replayTimer);
     if (this._legendRaf) cancelAnimationFrame(this._legendRaf);
     if (this._paneRestoreRaf) cancelAnimationFrame(this._paneRestoreRaf);

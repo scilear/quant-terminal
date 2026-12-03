@@ -61,6 +61,21 @@ export function resample(bars, tf) {
   return out;
 }
 
+// Yahoo's zero-volume pre/post bars occasionally carry a low or high copied from a far-away
+// print: a one-sided wick well beyond both the open and the close, which is not a trade that
+// happened inside that interval (SPY 5m showed lows 7% below the body). Trim it back to the
+// body. A genuinely directional bar is untouched: its extreme sits next to the close.
+export function trimPhantomWicks(bars, limit = 0.02) {
+  for (const b of bars) {
+    if (b.volume > 0) continue;
+    const lo = Math.min(b.open, b.close);
+    const hi = Math.max(b.open, b.close);
+    if (lo > 0 && (lo - b.low) / lo > limit) b.low = lo;
+    if (hi > 0 && (b.high - hi) / hi > limit) b.high = hi;
+  }
+  return bars;
+}
+
 // Merge a poll's bars into a growing history in place: a bar with the newest timestamp replaces
 // the last one, anything newer is appended, older/duplicate bars are ignored. Returns how many
 // bars were appended so callers can keep parallel arrays (e.g. chart times) index-aligned.

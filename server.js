@@ -249,6 +249,7 @@ async function handle(req, res) {
           q.src,
           q.adjust !== "0",
           q.ext === "1",
+          q.refresh === "1",
         ),
       );
     if (p === "/api/quotes")

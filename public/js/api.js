@@ -27,15 +27,24 @@ export const api = {
   del: (u) => req("DELETE", u),
   // Optional per-app source picker: the app sets api.srcFor = (tf) => "yahoo"|"nasdaq"|"ibkr"|"auto".
   srcFor: null,
-  candles: (symbol, tf, limit = 3000, src, adjust = true, extended = false) => {
+  candles: (
+    symbol,
+    tf,
+    limit = 3000,
+    src,
+    adjust = true,
+    extended = false,
+    refresh = false,
+  ) => {
     const pick = src || (typeof api.srcFor === "function" ? api.srcFor(tf) : null);
     const extra =
       pick && pick !== "auto" ? `&src=${encodeURIComponent(pick)}` : "";
     const adj = adjust === false ? "&adjust=0" : "";
     const ext = extended ? "&ext=1" : "";
+    const fresh = refresh ? "&refresh=1" : "";
     return req(
       "GET",
-      `/api/candles?symbol=${encodeURIComponent(symbol)}&tf=${encodeURIComponent(tf)}&limit=${limit}${extra}${adj}${ext}`,
+      `/api/candles?symbol=${encodeURIComponent(symbol)}&tf=${encodeURIComponent(tf)}&limit=${limit}${extra}${adj}${ext}${fresh}`,
     );
   },
   quotes: (symbols) =>

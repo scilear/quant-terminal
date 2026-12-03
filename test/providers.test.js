@@ -193,6 +193,40 @@ test("intraday bars are snapped to their interval, including the forming bar", (
   );
 });
 
+test("zero-volume intraday bars lose one-sided phantom wicks only", () => {
+  // 09:35 normal bar with volume, 09:40 zero-volume bar whose low was copied from a far-away
+  // print, 09:45 zero-volume bar that genuinely gapped down (its body carries the move),
+  // 09:50 a zero-volume bar with a high phantom.
+  const f = {
+    chart: {
+      result: [
+        {
+          meta: { gmtoffset: 0 },
+          timestamp: [1773910500, 1773910800, 1773911100, 1773911400],
+          indicators: {
+            quote: [
+              {
+                open: [100, 100, 100, 50],
+                high: [101, 101, 100.2, 60],
+                low: [99, 70, 94.9, 49.9],
+                close: [100, 100, 95, 50],
+                volume: [1000, 0, 0, 0],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  };
+  const [a, b, c, d] = P.parseYahoo(f, "5m", true);
+  assert.equal(a.low, 99, "a traded bar keeps its real wick");
+  assert.equal(b.low, 100, "the phantom low is trimmed to the bar's own body");
+  assert.equal(b.high, 101, "the untouched side is left alone");
+  assert.equal(c.low, 94.9, "a real gap keeps its low: it is part of the move");
+  assert.equal(d.high, 50, "a phantom high is trimmed the same way");
+  assert.equal(d.low, 49.9, "its real low survives");
+});
+
 test("adjusted bars follow adjclose; raw bars undo the split and mark the events", () => {
   const f = actionsFixture();
   const adj = P.parseYahoo(f, "1D", true);

@@ -101,6 +101,22 @@ test("a drifting forming-bar timestamp does not pile up tiny bars", async () => 
   assert.deepEqual(onDisk.map((b) => b.time), third.map((b) => b.time));
 });
 
+test("Yahoo's phantom extended-hours wicks are trimmed from stored bars too", async () => {
+  const T5 = Math.floor(T0 / 300) * 300;
+  const bad = { time: T5 - 300, open: 100, high: 101, low: 70, close: 100, volume: 0 };
+  const yahoo = await S.intradaySeries("YAHOO:SPY", "5m", async () => [
+    { ...bad },
+  ]);
+  assert.equal(yahoo[0].low, 100, "the phantom low is pulled back to the body");
+  assert.equal(yahoo[0].high, 101, "a real high one percent above is kept");
+
+  // Other feeds keep their bars: Nasdaq minute bars are all volume 0 by construction.
+  const nasdaq = await S.intradaySeries("US:AAPL", "5m", async () => [
+    { ...bad },
+  ]);
+  assert.equal(nasdaq[0].low, 70, "non-Yahoo bars are left alone");
+});
+
 test("a failing feed falls back to stored history instead of throwing", async () => {
   const at = Math.floor(T0 / 300) * 300 - 300;
   await S.intradaySeries("US:MSFT", "5m", async () => [minute(at)]);
