@@ -49,7 +49,11 @@ export const api = {
   },
   quotes: (symbols) =>
     req("GET", `/api/quotes?symbols=${encodeURIComponent(symbols.join(","))}`),
-  search: (q) => req("GET", `/api/search?q=${encodeURIComponent(q)}`),
+  search: (q, source) =>
+    req(
+      "GET",
+      `/api/search?q=${encodeURIComponent(q)}${source ? `&src=${encodeURIComponent(source)}` : ""}`,
+    ),
 };
 
 export function download(name, content, type = "text/csv") {

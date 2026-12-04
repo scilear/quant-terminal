@@ -476,10 +476,11 @@ class App {
   openSymbolSearch(initial = "", onPick = null, title = "Symbol search") {
     const card = this.modal(
       title,
-      `<input class="search-in" id="symQ" placeholder="BTC, AAPL, EURUSD, ^FTSE, VOD.L…" autocomplete="off" value="${esc(initial)}"><div class="list" id="symList"></div><div class="hint-text" style="margin-top:8px">Crypto: Binance (falls back to Coinbase and Kraken). US stocks and ETFs: Nasdaq. Forex: Kraken. Global indices, futures and non-US stocks use Yahoo symbols (YAHOO:^FTSE, YAHOO:GC=F) when Yahoo is reachable.</div>`,
+      `<div class="search-bar"><input class="search-in" id="symQ" placeholder="BTC, AAPL, EURUSD, ^FTSE, VOD.L…" autocomplete="off" value="${esc(initial)}"><select class="in" id="symSrc" title="Which market to search"><option value="">All sources</option><option value="stocks">Stocks</option><option value="crypto">Crypto</option><option value="forex">Forex</option><option value="global">Futures & indices</option></select></div><div class="list" id="symList"></div><div class="hint-text" style="margin-top:8px">Crypto: Binance (falls back to Coinbase and Kraken). US stocks and ETFs: Nasdaq. Forex: Kraken. Global indices, futures and non-US stocks use Yahoo symbols (YAHOO:^FTSE, YAHOO:GC=F) when Yahoo is reachable.</div>`,
     );
     const q = card.querySelector("#symQ"),
-      list = card.querySelector("#symList");
+      list = card.querySelector("#symList"),
+      src = card.querySelector("#symSrc");
     let sel = 0,
       results = [],
       timer;
@@ -508,7 +509,7 @@ class App {
         return;
       }
       try {
-        results = await api.search(v);
+        results = await api.search(v, src.value);
       } catch {
         results = [];
       }
@@ -520,6 +521,10 @@ class App {
     q.oninput = () => {
       clearTimeout(timer);
       timer = setTimeout(run, 180);
+    };
+    src.onchange = () => {
+      sel = 0;
+      run();
     };
     q.onkeydown = (e) => {
       if (e.key === "ArrowDown") {
