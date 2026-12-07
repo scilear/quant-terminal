@@ -82,3 +82,15 @@ test("with the option off, pre/post bars already stored are filtered out", async
     "the chart request carries includePrePost=false",
   );
 });
+
+// The regular-session rule is for US equities only. NQ=F trades nearly around the clock, so a
+// futures chart must keep the evening and overnight bars instead of ending at 16:00 New York.
+test("futures and other global symbols keep their out-of-hours bars", async () => {
+  const r = await P.getCandles("NQ=F", "5m", 100);
+  assert.equal(r.provider, "Yahoo");
+  assert.deepEqual(
+    r.candles.map((x) => x.time),
+    bars.map((x) => x.time),
+  );
+  assert.equal(r.candles.length, 3, "the pre-market and after-hours bars are not dropped");
+});
