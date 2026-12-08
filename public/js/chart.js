@@ -179,6 +179,18 @@ export class ChartPane {
     this.chart.timeScale().subscribeSizeChange?.(() => this.scheduleLegendLayout());
     for (const ev of ["pointerdown", "pointermove", "pointerup"])
       this.chartEl.addEventListener(ev, () => this.scheduleLegendLayout(), { passive: true });
+    // Separator drags end with a pointerup on the chart container. Remember the resulting split
+    // on the pane config so it survives a symbol switch, a saved-layout reload and a page reload.
+    this.chartEl.addEventListener(
+      "pointermove",
+      () => this.capturePaneFactors(false),
+      { passive: true },
+    );
+    this.chartEl.addEventListener(
+      "pointerup",
+      () => this.capturePaneFactors(true),
+      { passive: true },
+    );
     el.addEventListener("mousedown", () => app.setActive(this), true);
     // Linked charts. A range change is only worth propagating when the user just panned or zoomed
     // this chart: re-renders, live ticks and our own writes also move the time scale, and echoing
@@ -249,6 +261,11 @@ export class ChartPane {
     this.events = [];
     this.notes = [];
     this.drawings.selected = null;
+    // The pane split came from the layout being applied; a restore queued for the previous
+    // configuration must not overwrite it.
+    if (this._paneRestoreRaf) cancelAnimationFrame(this._paneRestoreRaf);
+    this._paneRestoreRaf = null;
+    this.pendingPaneFactors = null;
     this.load();
   }
 
@@ -816,13 +833,23 @@ export class ChartPane {
     // setting pixel heights one pane at a time does not, because each call redistributes the
     // difference across all the other panes.
     const oldPanes = this.chart.panes();
-    const oldFactors = oldPanes.map((p) => {
-      try {
-        return p.getStretchFactor();
-      } catch {
-        return null;
-      }
-    });
+    // The pane split the rebuild should reproduce. A saved layout stores it in cfg.paneFactors
+    // (written when the user drags a separator); a rebuild triggered before the previous restore
+    // ran keeps the factors it was already asked to restore instead of reading the transient
+    // default that the freshly-created panes report.
+    const target =
+      this.pendingPaneFactors ||
+      (Array.isArray(this.cfg.paneFactors) && this.cfg.paneFactors);
+    const oldFactors =
+      Array.isArray(target) && target.every((f) => Number.isFinite(f))
+        ? [...target]
+        : oldPanes.map((p) => {
+            try {
+              return p.getStretchFactor();
+            } catch {
+              return null;
+            }
+          });
     for (const list of this.indSeries.values())
       for (const s of list) {
         try { this.chart.removeSeries(s); } catch { /* already gone */ }
@@ -989,6 +1016,11 @@ export class ChartPane {
       const res = results[ind.uid] || {};
       const outs = def.outputs.filter((o) => Array.isArray(res[o.key]));
       const list = this.indSeries.get(ind.uid);
+      // A higher-timeframe indicator whose fetch is still in flight has no output arrays yet.
+      // Leave the series already on the chart alone and do not treat that as a layout change:
+      // rebuilding every render would recreate its pane with the default split, wiping the
+      // user's pane sizes on every tick and symbol switch.
+      if (!outs.length) continue;
       if (!list || list.length !== outs.length) return false;
     }
     this.indResults = results;
@@ -1307,6 +1339,32 @@ export class ChartPane {
       this.layoutLegends();
       this.refreshLegendPad();
     });
+  }
+
+  // Read the user's pane split from the engine and remember it on the pane config. Stretch
+  // factors are the layout's own units, so they survive rebuilds and are saved with layouts.
+  capturePaneFactors(persist = false) {
+    // Before the first render the oscillator panes do not exist yet, so the engine reports a
+    // single default pane. Never let that transient state replace a split stored in the layout.
+    if (this._indSignature === null) return this.cfg.paneFactors || null;
+    // A rebuild has just recreated the panes with the default split and its restore is still
+    // queued; the engine's current factors are transient and must not replace the remembered one.
+    if (this._paneRestoreRaf && this.pendingPaneFactors)
+      return this.cfg.paneFactors || null;
+    const factors = this.chart.panes().map((p) => {
+      try {
+        return p.getStretchFactor();
+      } catch {
+        return null;
+      }
+    });
+    if (!factors.length || !factors.every((f) => Number.isFinite(f)))
+      return null;
+    const prev = this.cfg.paneFactors;
+    this.cfg.paneFactors = factors;
+    if (persist && JSON.stringify(prev) !== JSON.stringify(factors))
+      this.app?.persist?.();
+    return factors;
   }
 
   // A pane that is re-created during a re-render only gets its final layout on the next frame;

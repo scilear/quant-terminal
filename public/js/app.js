@@ -944,6 +944,7 @@ class App {
       this.workspaceName(),
     );
     if (!name) return;
+    for (const p of this.panes) p.capturePaneFactors?.();
     const all = this.state.workspaces;
     const at = all.findIndex((w) => w.name === name);
     const ws = {
@@ -1055,6 +1056,7 @@ class App {
     card.querySelector("[data-save]").onclick = () => {
       const typed = card.querySelector("#wsName").value.trim();
       const name = typed || this.workspaceName();
+      for (const p of this.panes) p.capturePaneFactors?.();
       const all = this.state.workspaces;
       const at = all.findIndex((w) => w.name === name);
       const ws = {
