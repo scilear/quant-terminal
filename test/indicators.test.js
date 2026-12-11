@@ -101,3 +101,34 @@ test('custom indicators can be registered and computed', () => {
   const v = I.compute('custom:test', bars).value;
   assert.ok(near(v[2], (close[0] + close[1] + close[2]) / 3));
 });
+
+test('Ehlers frequency predictor advances the bandpass cycle', async () => {
+  const { default: def } = await import('../custom/ehlers-frequency-predictor.js');
+  I.registerIndicator({ ...def, id: 'custom:ehlers-frequency-predictor' });
+  const n = 600;
+  const period = 20;
+  const synth = Array.from({ length: n }, (_, i) => {
+    const c = 100 + 10 * Math.sin((2 * Math.PI * i) / period);
+    return { time: i * 86400, open: c, high: c, low: c, close: c };
+  });
+  const r = I.compute('custom:ehlers-frequency-predictor', synth);
+  for (const key of ['predictor', 'inPhase', 'zero']) {
+    assert.equal(r[key].length, n, `${key} must cover every bar`);
+  }
+  assert.ok(r.zero.every((v) => v === 0));
+  assert.ok(r.inPhase.slice(200).every(Number.isFinite));
+
+  const peaks = (a) => {
+    const out = [];
+    for (let i = 1; i < n - 1; i++) if (a[i] > a[i - 1] && a[i] >= a[i + 1]) out.push(i);
+    return out;
+  };
+  const ipPeaks = peaks(r.inPhase);
+  const predPeaks = peaks(r.predictor);
+  assert.ok(ipPeaks.length >= 3 && predPeaks.length >= 3);
+  // A 45° advance on a 20-bar cycle is ~2.5 bars; allow the discrete two-bar difference.
+  for (let k = 1; k <= 3; k++) {
+    const lead = ipPeaks.at(-k) - predPeaks.at(-k);
+    assert.ok(lead >= 1 && lead <= 4, `predictor should lead by 1..4 bars, got ${lead}`);
+  }
+});
