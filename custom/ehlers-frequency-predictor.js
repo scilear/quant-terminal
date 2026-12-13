@@ -9,6 +9,17 @@ export default {
     { key: 'rms_period', label: 'RMS normalisation length', type: 'int', default: 135, min: 2 },
   ],
   outputs: [
+    {
+      key: 'diff',
+      label: 'Predictor − InPhase',
+      kind: 'histogram',
+      color: '#26a69a',
+      // A separate overlay price scale in the same pane: the histogram keeps its own
+      // auto-scaled range and is confined to the lower part of the pane, so tall
+      // predictor swings cannot squash it (and it cannot squash the two curves).
+      priceScaleId: 'ehlers-diff',
+      scaleMargins: { top: 0.65, bottom: 0 },
+    },
     { key: 'predictor', label: 'Predictor', kind: 'line', color: '#2962ff' },
     { key: 'inPhase', label: 'InPhase', kind: 'line', color: '#ff1100' },
     { key: 'zero', label: 'Zero', kind: 'line', color: '#808080' },
@@ -98,14 +109,24 @@ export default {
     const cosA = Math.cos(angle);
     const sinA = Math.sin(angle);
     const predictor = ip.map((v, i) => cosA * v + sinA * hilbert[i]);
+    // Difference between the two plotted curves, above zero green / below zero red.
+    const diff = predictor.map((v, i) =>
+      Number.isFinite(v) && Number.isFinite(ip[i]) ? v - ip[i] : NaN,
+    );
 
     // The recursive filters settle slowly. Hide their startup transient, but only when there is
     // enough history left to plot a useful curve; short series keep their (still bounded) values.
     const settle = Math.max(rmsPeriod, 2 * Math.max(1, p.trend_period));
     const warmup = n > settle * 2 ? settle : 0;
     const show = (arr) => (warmup ? arr.map((v, i) => (i < warmup ? NaN : v)) : arr);
+    const shownDiff = show(diff);
+    const colors = shownDiff.map((v) =>
+      Number.isFinite(v) ? (v >= 0 ? '#26a69a' : '#ef5350') : undefined,
+    );
 
     return {
+      diff: shownDiff,
+      colors,
       predictor: show(predictor),
       inPhase: show(ip),
       zero: new Array(n).fill(0),

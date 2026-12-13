@@ -112,11 +112,20 @@ test('Ehlers frequency predictor advances the bandpass cycle', async () => {
     return { time: i * 86400, open: c, high: c, low: c, close: c };
   });
   const r = I.compute('custom:ehlers-frequency-predictor', synth);
-  for (const key of ['predictor', 'inPhase', 'zero']) {
+  for (const key of ['diff', 'predictor', 'inPhase', 'zero']) {
     assert.equal(r[key].length, n, `${key} must cover every bar`);
   }
   assert.ok(r.zero.every((v) => v === 0));
   assert.ok(r.inPhase.slice(200).every(Number.isFinite));
+  assert.equal(r.colors.length, n);
+  for (let i = 0; i < n; i++) {
+    if (!Number.isFinite(r.diff[i])) {
+      assert.equal(r.colors[i], undefined);
+      continue;
+    }
+    assert.ok(near(r.diff[i], r.predictor[i] - r.inPhase[i]));
+    assert.equal(r.colors[i], r.diff[i] >= 0 ? '#26a69a' : '#ef5350');
+  }
 
   const peaks = (a) => {
     const out = [];

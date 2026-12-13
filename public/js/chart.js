@@ -147,6 +147,7 @@ export class ChartPane {
     this.shown = [];
     this.times = [];
     this.indSeries = new Map();
+    this._overlayScaleIds = new Set();
     this.indResults = {};
     this.compareSeries = new Map();
     this.extraMarkers = [];
@@ -855,6 +856,7 @@ export class ChartPane {
         try { this.chart.removeSeries(s); } catch { /* already gone */ }
       }
     this.indSeries.clear();
+    this._overlayScaleIds.clear();
     for (const vp of this.vpPrims || []) { try { this.main.detachPrimitive(vp); } catch { /* gone with the series */ } }
     this.vpPrims = [];
     this.zonePrims = [];
@@ -910,9 +912,15 @@ export class ChartPane {
         const shown = st.visible !== false;
         const lineWidth = st.lineWidth ?? out.lineWidth ?? 1;
         const lineStyle = st.lineStyle ?? 0;
+        // An output can ask for its own overlay price scale inside this pane. The id includes the
+        // indicator instance so two copies never share (and therefore never rescale) each other.
+        const overlayScale = out.priceScaleId
+          ? `${out.priceScaleId}:${ind.uid}`
+          : null;
         const opts = {
           ...(def.noAutoscale ? { autoscaleInfoProvider: () => null } : {}),
           ...(def.volumeFormat ? { priceFormat: { type: "volume" } } : {}),
+          ...(overlayScale ? { priceScaleId: overlayScale } : {}),
           color,
           priceLineVisible: false,
           lastValueVisible: (st.axisLabel ?? pane > 0) && shown,
@@ -929,6 +937,21 @@ export class ChartPane {
               pointMarkersVisible: shown && !!out.dots,
               pointMarkersRadius: out.dots ? 1.5 : undefined,
             }, pane);
+        if (overlayScale) {
+          this._overlayScaleIds.add(overlayScale);
+          try {
+            this.chart
+              .priceScale(overlayScale, pane)
+              .applyOptions({
+                autoScale: true,
+                visible: false,
+                borderVisible: false,
+                scaleMargins: out.scaleMargins || { top: 0.7, bottom: 0 },
+              });
+          } catch {
+            /* overlay scale unavailable */
+          }
+        }
         const vals = res[out.key];
         s.setData(out.kind === "histogram" ? histData(vals, res.colors, timeAt, n) : lineData(vals, res.breaks, timeAt, n));
         list.push(s);
@@ -1560,11 +1583,16 @@ export class ChartPane {
       }
     };
     for (const pane of this.chart.panes()) {
-      try {
-        apply(pane.priceScale(this.scaleSide()));
-        if (this.volume) apply(pane.priceScale("vol"));
-      } catch {
-        /* older chart engine without per-pane scales */
+      for (const id of [
+        this.scaleSide(),
+        ...(this.volume ? ["vol"] : []),
+        ...this._overlayScaleIds,
+      ]) {
+        try {
+          apply(pane.priceScale(id));
+        } catch {
+          /* that scale does not live on this pane */
+        }
       }
     }
     apply(this.chart.priceScale(this.scaleSide()));
@@ -1617,10 +1645,13 @@ export class ChartPane {
       }
       this.chart.priceScale(side).applyOptions({ mode, invertScale });
       // New series default to the right axis, so move any that are on the wrong side. Checking
-      // first keeps a normal render from touching every series on every tick.
+      // first keeps a normal render from touching every series on every tick. Indicator outputs
+      // with their own overlay scale must keep that scale instead of being dragged to the axis.
       for (const s of this.allSeries()) {
         try {
-          if (s.options().priceScaleId !== side) s.applyOptions({ priceScaleId: side });
+          const id = s.options().priceScaleId;
+          if (this._overlayScaleIds.has(id)) continue;
+          if (id !== side) s.applyOptions({ priceScaleId: side });
         } catch {
           /* series went away mid-render */
         }
