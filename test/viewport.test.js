@@ -6,6 +6,8 @@ import {
   edgeRangeLike,
   followRange,
   isAtEdge,
+  rangesClose,
+  freshRange,
   EDGE_BARS,
   EDGE_PAD,
 } from "../public/lib/viewport.js";
@@ -79,4 +81,25 @@ test("isAtEdge tolerates the engine's rounding", () => {
   assert.equal(isAtEdge({ from: 2340, to: 2500 }, 2513), false);
   assert.equal(isAtEdge(null, 2513), false);
   assert.equal(isAtEdge({ from: 0, to: 100 }, 0), false);
+});
+
+test("rangesClose accepts the engine's whole-bar rounding", () => {
+  assert.equal(rangesClose({ from: 2354, to: 2522 }, { from: 2354.4, to: 2521.6 }), true);
+  assert.equal(rangesClose({ from: 2354, to: 2522 }, { from: 2354, to: 2500 }), false);
+  assert.equal(rangesClose(null, { from: 0, to: 10 }), false);
+});
+
+// The bug this guards against: a remembered window from the load (the last ~160 bars) outlived a
+// drag on the time axis and was re-applied by the next tick, throwing the user's range away.
+test("freshRange keeps a window the app just wrote, then trusts the engine", () => {
+  const edge = edgeRange(2514);
+  const dragged = { from: 1800, to: 2100 };
+  // Within the grace period the write is still landing, so the remembered window wins.
+  assert.deepEqual(freshRange(edge, 1000, dragged, 1200), edge);
+  // A few seconds later the engine has applied it and the user has dragged: the live window wins.
+  assert.deepEqual(freshRange(edge, 1000, dragged, 6000), dragged);
+  // No remembered window: use the live one.
+  assert.deepEqual(freshRange(null, 0, dragged, 6000), dragged);
+  // No live window (engine between data sets): fall back to the remembered one.
+  assert.deepEqual(freshRange(edge, 1000, null, 6000), edge);
 });

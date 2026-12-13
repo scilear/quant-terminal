@@ -41,3 +41,23 @@ export function followRange(prevRange, prevN, n) {
 export function isAtEdge(range, n, slack = 3) {
   return !!(range && n) && range.to >= n - slack;
 }
+
+// True when two windows describe the same view. The engine snaps logical ranges to whole bars,
+// so an exact comparison would reject a range we just wrote.
+export function rangesClose(a, b, tol = 1.5) {
+  return (
+    !!a &&
+    !!b &&
+    Math.abs(a.from - b.from) <= tol &&
+    Math.abs(a.to - b.to) <= tol
+  );
+}
+
+// Pick the window to trust. A window the app just wrote is the truth until the engine applies it
+// (range writes land on the next frame, so reading the engine right away can describe the old
+// view). After that short grace period the engine's live window wins: it is what the user sees,
+// and a drag on the time axis may have moved it without updating the remembered one.
+export function freshRange(remembered, rememberedAt, live, now, ttl = 500) {
+  if (remembered && now - (rememberedAt || 0) < ttl) return remembered;
+  return live || remembered;
+}

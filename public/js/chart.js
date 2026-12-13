@@ -17,6 +17,8 @@ import {
   edgeRangeLike,
   followRange,
   isAtEdge,
+  rangesClose,
+  freshRange,
 } from "../lib/viewport.js";
 import { DrawingLayer, TOOL_BY_ID } from "./drawings.js";
 import { SessionShade } from "./session-shade.js";
@@ -161,6 +163,7 @@ export class ChartPane {
     // once new data is in. The engine applies range writes asynchronously, so these are the only
     // safe inputs for a follow-up render.
     this._viewTarget = null;
+    this._viewTargetAt = 0;
     this._pendingEdge = false;
     // Set when the symbol or timeframe changes; forces the next render to the live edge and
     // clears any viewport intent from the previous symbol. This guarantees that clicking a new
@@ -223,7 +226,10 @@ export class ChartPane {
       if (!range) return;
       const prev = this._lastRange;
       this._lastRange = range;
-      if (this._viewDragging) this._viewTarget = range;
+      // A drag (including a drag on the time axis) is the user's window: adopt every report and
+      // mark it fresh so the next render or tick keeps it instead of falling back to a remembered
+      // window from before the drag.
+      if (this._viewDragging) this.rememberRange(range);
       if (this._syncingRange) return; // our own write: the other chart already has it
       if (Date.now() - this._lastInputAt > 500) return; // a layout pass or a tick, not the user
       if (!prev || (prev.from === range.from && prev.to === range.to)) return;
@@ -236,12 +242,29 @@ export class ChartPane {
   // the next frame), and that stale read is what used to move a chart back after a symbol switch.
   setViewRange(range) {
     if (!range) return;
-    this._viewTarget = { from: range.from, to: range.to };
+    this.rememberRange(range);
     try {
       this.chart.timeScale().setVisibleLogicalRange(range);
     } catch {
       /* chart engine not ready yet */
     }
+  }
+
+  // The window the app last asked the engine to show, stamped so it can be trusted for the short
+  // time before the engine applies it. After that the engine's own range is the truth: it is what
+  // the user sees, and it is what a pan or zoom on the time axis has just changed.
+  rememberRange(range) {
+    this._viewTarget = { from: range.from, to: range.to };
+    this._viewTargetAt = Date.now();
+  }
+
+  viewRange() {
+    return freshRange(
+      this._viewTarget,
+      this._viewTargetAt,
+      this.chart.timeScale().getVisibleLogicalRange(),
+      Date.now(),
+    );
   }
 
   // Replace this chart's whole configuration (used when a saved layout is loaded) and reload it.
@@ -540,6 +563,7 @@ export class ChartPane {
       // cannot drag the new symbol's view back to an old date.
       this._viewReset = null;
       this._viewTarget = null;
+      this._viewTargetAt = 0;
       this._pendingEdge = false;
       this._symbolChanged = true;
       this.showMsg(
@@ -666,12 +690,11 @@ export class ChartPane {
   }
 
   renderNow(resetView) {
-    // Use the window we last asked for, not the engine's report: a range write lands on the next
-    // frame, so a render that follows a symbol switch would otherwise read the *previous* symbol's
-    // window and move the view back in time. After real user input _viewTarget is null and the
-    // live range is the truth again.
-    const prevRange =
-      this._viewTarget || this.chart.timeScale().getVisibleLogicalRange();
+    // Use the window we last asked for while the engine is still applying it: a range write lands
+    // on the next frame, so a render that follows a symbol switch would otherwise read the
+    // *previous* symbol's window and move the view back in time. After that short grace period the
+    // engine's range is the truth, so a pan or zoom on the time axis is never overridden.
+    const prevRange = this.viewRange();
     const prevN = this.shown.length;
     const atEnd = isAtEdge(prevRange, prevN);
     if (
@@ -724,7 +747,17 @@ export class ChartPane {
       this._viewReset = r;
       this.setViewRange(r);
     } else if (this._viewReset && this.shown.length) {
-      this.setViewRange(edgeRangeLike(this._viewReset, this.shown.length));
+      // The pending reset is only still wanted if the chart is showing the window we asked for.
+      // A drag on the time axis can move the engine without a render seeing it; replaying the
+      // remembered window then would throw the user's range away and snap back to the last ~160
+      // bars when an indicator or a tick lands a few seconds later.
+      const live = this.chart.timeScale().getVisibleLogicalRange();
+      if (live && !rangesClose(live, this._viewReset)) {
+        const next = followRange(prevRange, prevN, this.shown.length);
+        if (next) this.setViewRange(next);
+      } else {
+        this.setViewRange(edgeRangeLike(this._viewReset, this.shown.length));
+      }
       this._viewReset = null;
     } else if (this.shown.length && !this._pendingEdge && (this.replay || atEnd)) {
       // Follow the bars that arrived, but keep the user's own right-hand offset: forcing the
@@ -2004,10 +2037,9 @@ export class ChartPane {
   merge(newBars) {
     if (!this.bars.length || this.replay) return;
     // Capture the viewport before touching the series: a tick may reveal the new bar but must
-    // never shift what the user is looking at. Prefer the window we last asked for: right after a
-    // switch the engine may still be reporting the previous symbol's range.
-    const prevRange =
-      this._viewTarget || this.chart.timeScale().getVisibleLogicalRange();
+    // never shift what the user is looking at. Prefer the window we last asked for while the
+    // engine is still applying it; after that, the engine's own range wins.
+    const prevRange = this.viewRange();
     const prevN = this.shown.length;
     // Only intraday bars sit on a fixed clock grid. Weekly and monthly bars start on a weekday
     // and a month boundary, which are not multiples of their nominal length, so snapping those
